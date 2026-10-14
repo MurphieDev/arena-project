@@ -21,7 +21,7 @@ interface Match {
 }
 
 // ── API-Football helper ─────────────────────────────────────────
-const API_KEY = '71b6bd51ec2a77eee7d4a472b85436f0';
+const API_KEY = '16940a5340166f6cb3d9b9a36d9460b2';
 const API_BASE = 'https://v3.football.api-sports.io';
 
 function getLeagueEmoji(country: string): string {

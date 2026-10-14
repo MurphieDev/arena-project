@@ -9,7 +9,7 @@ interface MultiBetModalProps {
   onSubmit: (data: any) => void;
 }
 
-const API_KEY = '71b6bd51ec2a77eee7d4a472b85436f0';
+const API_KEY = '16940a5340166f6cb3d9b9a36d9460b2';
 
 export function MultiBetModal({ isOpen, onClose, onSubmit }: MultiBetModalProps) {
   const [games, setGames] = useState<any[]>([]);

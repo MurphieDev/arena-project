@@ -36,7 +36,7 @@ export interface PredictionData {
 }
 
 const PREDICTIONS = ['1', 'X', '2', '1X', 'X2', '12', 'GG', 'NG', 'Over 1.5', 'Over 2.5', 'Over 3.5', 'Under 1.5', 'Under 2.5', 'Under 3.5'];
-const API_KEY = '71b6bd51ec2a77eee7d4a472b85436f0';
+const API_KEY = '16940a5340166f6cb3d9b9a36d9460b2';
 
 export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredictionModalProps) {
   const [games, setGames] = useState<SelectedGame[]>([]);
