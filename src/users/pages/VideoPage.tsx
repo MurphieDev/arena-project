@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   Heart, MessageCircle, Share, Bookmark,
   Play, Pause, Volume2, VolumeX, X,
-  ChevronUp, ChevronDown, Maximize2
+  ChevronUp, ChevronDown, ArrowLeft
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { db, auth } from '../../lib/firebase';
@@ -13,6 +13,7 @@ import {
   updateDoc, increment, serverTimestamp, getDoc
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 
 interface VideoPost {
   id: string;
@@ -118,7 +119,7 @@ function VideoCard({ video, isActive, myId, onNext, onPrev }: {
         muted={muted}
         playsInline
         controls={false}
-        className="w-full h-full object-cover"
+        className="w-full h-full object-contain bg-black"
         onClick={togglePlay}
         onError={(e) => {
           console.error('Video failed to load:', video.videoUrl);
@@ -151,15 +152,15 @@ function VideoCard({ video, isActive, myId, onNext, onPrev }: {
       </div>
 
       {/* Navigate up/down */}
-      <button onClick={onPrev} className="absolute top-1/3 right-2 w-10 h-10 flex items-center justify-center z-20 opacity-60 hover:opacity-100">
+      <button onClick={onPrev} className="absolute top-1/3 right-2 w-10 h-10 hidden md:flex items-center justify-center z-20 opacity-60 hover:opacity-100">
         <ChevronUp className="w-8 h-8 text-white drop-shadow" />
       </button>
-      <button onClick={onNext} className="absolute bottom-1/3 right-2 w-10 h-10 flex items-center justify-center z-20 opacity-60 hover:opacity-100">
+      <button onClick={onNext} className="absolute bottom-1/3 right-2 w-10 h-10 hidden md:flex items-center justify-center z-20 opacity-60 hover:opacity-100">
         <ChevronDown className="w-8 h-8 text-white drop-shadow" />
       </button>
 
       {/* Right action buttons */}
-      <div className="absolute right-4 bottom-32 flex flex-col items-center gap-5 z-20">
+      <div className="absolute right-4 bottom-24 flex flex-col items-center gap-5 z-20">
         <button onClick={handleLike} className="flex flex-col items-center gap-1">
           <div className={cn('w-12 h-12 rounded-full flex items-center justify-center', liked ? 'bg-[#ef4444]' : 'bg-black/40 backdrop-blur-sm')}>
             <Heart className={cn('w-6 h-6', liked ? 'text-white fill-white' : 'text-white')} />
@@ -189,7 +190,7 @@ function VideoCard({ video, isActive, myId, onNext, onPrev }: {
       </div>
 
       {/* Bottom info */}
-      <div className="absolute bottom-0 left-0 right-0 p-4 pb-24 z-20 bg-gradient-to-t from-black/80 via-black/20 to-transparent">
+      <div className="absolute bottom-0 left-0 right-0 p-4 pb-10 z-20 bg-gradient-to-t from-black/80 via-black/20 to-transparent">
         <div className="flex items-center gap-3 mb-2">
           <Avatar name={video.userName || 'User'} image={video.userAvatar} size="md" />
           <div>
@@ -211,6 +212,8 @@ function VideoCard({ video, isActive, myId, onNext, onPrev }: {
 }
 
 export function VideoPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [videos, setVideos] = useState<VideoPost[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [myId, setMyId] = useState('');
@@ -250,6 +253,11 @@ export function VideoPage() {
           .sort((a: any, b: any) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
 
         setVideos(videoList as VideoPost[]);
+        const startId = searchParams.get('v');
+        if (startId) {
+          const idx = videoList.findIndex((v: any) => v.id === startId);
+          if (idx >= 0) setCurrentIndex(idx);
+        }
       } catch(e) {
         console.error('Error loading videos:', e);
       } finally {
@@ -281,12 +289,13 @@ export function VideoPage() {
       <p className="text-5xl mb-4">🎬</p>
       <p className="font-bold text-white text-lg mb-2">No videos yet</p>
       <p className="text-[#71767b] text-sm">Be the first to share a sports video</p>
+      <button onClick={() => navigate(-1)} className="mt-4 px-5 py-2 rounded-full bg-[#ef4444] text-white text-sm font-bold">Go back</button>
     </div>
   );
 
   return (
     <div ref={containerRef}
-      className="fixed inset-0 bg-black z-10 overflow-hidden"
+      className="fixed inset-0 bg-black z-[60] overflow-hidden"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}>
       <AnimatePresence mode="wait">
@@ -305,7 +314,14 @@ export function VideoPage() {
       </AnimatePresence>
 
       {/* Video counter */}
-      <div className="absolute top-4 left-4 z-30 bg-black/40 px-3 py-1 rounded-full backdrop-blur-sm">
+      <button
+        onClick={() => navigate(-1)}
+        className="absolute top-4 left-4 z-40 w-10 h-10 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center"
+        aria-label="Back"
+      >
+        <ArrowLeft className="w-5 h-5 text-white" />
+      </button>
+      <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 bg-black/40 px-3 py-1 rounded-full backdrop-blur-sm">
         <span className="text-white text-xs font-bold">{currentIndex + 1} / {videos.length}</span>
       </div>
 

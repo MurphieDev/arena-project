@@ -50,7 +50,6 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
   const [manualMode, setManualMode] = useState(false);
   const [manualHome, setManualHome] = useState('');
   const [manualAway, setManualAway] = useState('');
-  const [manualOdds, setManualOdds] = useState('');
   const [manualPrediction, setManualPrediction] = useState('1');
   const [manualDate, setManualDate] = useState('');
 
@@ -107,7 +106,7 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
       id: `manual_${Date.now()}`,
       home: manualHome.trim(),
       away: manualAway.trim(),
-      odds: manualOdds || '',
+      odds: '',
       date: manualDate || new Date().toISOString().split('T')[0],
       prediction: manualPrediction,
       matchTime: '',
@@ -115,7 +114,6 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
     }]);
     setManualHome('');
     setManualAway('');
-    setManualOdds('');
     setManualPrediction('1');
     setManualDate('');
   };
@@ -124,16 +122,6 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
 
   const updateGamePrediction = (id: string, prediction: string) => {
     setGames(games.map(g => g.id === id ? { ...g, prediction } : g));
-  };
-
-  const updateGameOdds = (id: string, odds: string) => {
-    setGames(games.map(g => g.id === id ? { ...g, odds } : g));
-  };
-
-  const calculateTotalOdds = () => {
-    const validOdds = games.filter(g => g.odds && parseFloat(g.odds) > 0);
-    if (!validOdds.length) return '0';
-    return validOdds.reduce((acc, game) => acc * parseFloat(game.odds), 1).toFixed(2);
   };
 
   const handleSubmit = () => {
@@ -158,7 +146,7 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
       matches,
       games,
       reasoning,
-      totalOdds: calculateTotalOdds(),
+      totalOdds: '',
       entryFee,
       premiumPrice: entryFee === 'premium' ? premiumPrice : undefined,
       source: 'manual',
@@ -255,13 +243,8 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
                       <input value={manualAway} onChange={e => setManualAway(e.target.value)}
                         placeholder="Away team" className="bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-3 py-2 text-sm text-white placeholder:text-[#71767b] outline-none focus:border-[#ef4444]/50" />
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input value={manualOdds} onChange={e => setManualOdds(e.target.value)}
-                        placeholder="Odds (e.g 1.85)" type="number" step="0.01"
-                        className="bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-3 py-2 text-sm text-white placeholder:text-[#71767b] outline-none focus:border-[#ef4444]/50" />
-                      <input value={manualDate} onChange={e => setManualDate(e.target.value)}
-                        type="date" className="bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-[#ef4444]/50" />
-                    </div>
+                    <input value={manualDate} onChange={e => setManualDate(e.target.value)}
+                      type="date" className="w-full bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-[#ef4444]/50" />
                     <div>
                       <p className="text-xs text-[#71767b] mb-1">Prediction</p>
                       <div className="flex flex-wrap gap-1.5">
@@ -297,9 +280,6 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
                           </button>
                         </div>
                         <div className="flex items-center gap-2">
-                          <input value={game.odds} onChange={e => updateGameOdds(game.id, e.target.value)}
-                            placeholder="Odds" type="number" step="0.01"
-                            className="w-20 bg-[#0a0a0a] border border-[#1f1f1f] rounded-lg px-2 py-1 text-sm text-white outline-none focus:border-[#ef4444]/50" />
                           <div className="flex flex-wrap gap-1.5 flex-1">
                             {PREDICTIONS.map(p => (
                               <button key={p} onClick={() => updateGamePrediction(game.id, p)}
@@ -312,14 +292,6 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
                         </div>
                       </div>
                     ))}
-                  </div>
-                )}
-
-                {/* Total Odds */}
-                {games.length > 1 && parseFloat(calculateTotalOdds()) > 0 && (
-                  <div className="bg-gradient-to-r from-[#ef4444]/10 to-[#dc2626]/10 border border-[#ef4444]/20 rounded-xl p-3 flex items-center justify-between">
-                    <span className="text-sm font-semibold text-white">Total Odds</span>
-                    <span className="text-lg font-black text-[#ef4444]">{calculateTotalOdds()}</span>
                   </div>
                 )}
 

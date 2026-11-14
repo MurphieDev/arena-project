@@ -28,8 +28,7 @@ import { db } from '../../lib/firebase';
 import {
   collection, onSnapshot, query as firestoreQuery,
   orderBy, doc, setDoc, deleteDoc, getDoc, getDocs,
-  addDoc, updateDoc, increment, serverTimestamp, where
-} from 'firebase/firestore';
+  addDoc, updateDoc, increment, serverTimestamp, where, runTransaction } from 'firebase/firestore';
 import { useState as useStateImport, useEffect } from 'react';
 
 // ── Types ─────────────────────────────────────────────────────
@@ -40,6 +39,13 @@ interface Match {
   status: 'win' | 'lost' | 'pending';
   matchTime?: string;
   prediction?: string;
+  isLive?: boolean;
+  elapsed?: number;
+  currentHomeScore?: number;
+  currentAwayScore?: number;
+  homeScore?: number;
+  awayScore?: number;
+  league?: string;
 }
 
 interface FeedPost {
@@ -54,6 +60,10 @@ interface FeedPost {
   reactions: { like: number; heart: number; fire: number; laugh: number; wow: number };
   likesCount: number;
   commentsCount: number;
+  source?: string;
+  platform?: string;
+  reasoning?: string;
+  imageUrl?: string | null;
 }
 
 interface Channel {
@@ -191,6 +201,7 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
   const userId = currentUser?.id || currentUser?.uid || '';
   const [joined, setJoined] = useState(ch.joined);
   const [liveFeed, setLiveFeed] = useState<FeedPost[]>(ch.feed || []);
+  const [myReactions, setMyReactions] = useState<Record<string, string | null>>({});
 
   // Real-time tips listener
   useEffect(() => {
@@ -203,6 +214,9 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
           home: m.home || '', away: m.away || '', odds: m.odds || '',
           status: (m.status || 'pending') as 'win' | 'lost' | 'pending',
           matchTime: m.matchTime || '', prediction: m.prediction || '',
+          isLive: !!m.isLive, elapsed: m.elapsed,
+          currentHomeScore: m.currentHomeScore, currentAwayScore: m.currentAwayScore,
+          homeScore: m.homeScore, awayScore: m.awayScore, league: m.league || '',
         }));
         const date = tip.createdAt?.toDate?.() || new Date();
         const diff = Math.floor((Date.now() - date.getTime()) / 1000);
@@ -212,22 +226,84 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
           code: tip.bookingCode || '',
           time,
           matches,
-          total: parseFloat(String(tip.totalOdds || tip.total || '0')),
+          total: parseFloat(String(tip.totalOdds || tip.total || '0')) || 0,
           wins: matches.filter((m: any) => m.status === 'win').length,
           losses: matches.filter((m: any) => m.status === 'lost').length,
           pending: matches.filter((m: any) => m.status === 'pending').length,
-          reactions: { like: tip.likesCount || 0, heart: 0, fire: 0, laugh: 0, wow: 0 },
+          reactions: (() => { const rc = tip.reactionCounts || {}; const n = (v: any) => Math.max(0, Number(v) || 0); return { like: n(rc.like ?? tip.likesCount), heart: n(rc.heart), fire: n(rc.fire), laugh: n(rc.laugh), wow: n(rc.wow) }; })(),
           likesCount: tip.likesCount || 0,
           commentsCount: tip.commentsCount || 0,
           reasoning: tip.reasoning || '',
           imageUrl: tip.imageUrl || null,
           source: tip.source || 'manual',
+          platform: tip.platform || '',
         };
       });
       setLiveFeed(feed);
     });
     return () => unsub();
   }, [ch.id]);
+
+  // Which reaction (if any) has the current user left on each tip
+  useEffect(() => {
+    if (!userId) return;
+    const missing = liveFeed.map(p => p.id).filter(id => !(id in myReactions));
+    if (!missing.length) return;
+    let cancelled = false;
+    Promise.all(missing.map(async (id) => {
+      try {
+        const snap = await getDoc(doc(db, 'channels', ch.id, 'tips', id, 'reactions', userId));
+        return [id, snap.exists() ? (snap.data().type as string) : null] as const;
+      } catch {
+        return [id, null] as const;
+      }
+    })).then(entries => {
+      if (!cancelled) setMyReactions(m => ({ ...m, ...Object.fromEntries(entries) }));
+    });
+    return () => { cancelled = true; };
+  }, [liveFeed, userId, ch.id]);
+
+  const adjustReaction = (tipId: string, from: string | null, to: string | null) => {
+    setLiveFeed(feed => feed.map(p => {
+      if (p.id !== tipId) return p;
+      const r: any = { ...p.reactions };
+      if (from) r[from] = Math.max(0, (r[from] || 0) - 1);
+      if (to) r[to] = (r[to] || 0) + 1;
+      return { ...p, reactions: r };
+    }));
+  };
+
+  // One reaction per user per tip; tapping the same one again removes it
+  const handleReact = async (tipId: string, type: string) => {
+    if (!userId) { alert('Please sign in to react'); return; }
+    if (!['like', 'heart', 'fire', 'laugh', 'wow'].includes(type)) return;
+    const prev = myReactions[tipId] ?? null;
+    const optimistic = prev === type ? null : type;
+    setMyReactions(m => ({ ...m, [tipId]: optimistic }));
+    adjustReaction(tipId, prev, optimistic);
+    try {
+      const tipRef = doc(db, 'channels', ch.id, 'tips', tipId);
+      const myRef = doc(tipRef, 'reactions', userId);
+      const finalType = await runTransaction(db, async (tx) => {
+        const mine = await tx.get(myRef);
+        const current = mine.exists() ? (mine.data().type as string) : null;
+        const next = current === type ? null : type;
+        const updates: Record<string, any> = {};
+        if (current) updates['reactionCounts.' + current] = increment(-1);
+        if (next) updates['reactionCounts.' + next] = increment(1);
+        if (Object.keys(updates).length) tx.update(tipRef, updates);
+        if (next) tx.set(myRef, { type: next, userId, updatedAt: serverTimestamp() });
+        else if (mine.exists()) tx.delete(myRef);
+        return next;
+      });
+      setMyReactions(m => ({ ...m, [tipId]: finalType }));
+    } catch (e: any) {
+      console.error('Reaction failed:', e);
+      adjustReaction(tipId, optimistic, prev);
+      setMyReactions(m => ({ ...m, [tipId]: prev }));
+      alert('Could not save reaction: ' + (e?.message || 'permission denied'));
+    }
+  };
   const [showActionMenu, setShowActionMenu] = useState(false);
   const [message, setMessage] = useState('');
   const [showCreatePredictionModal, setShowCreatePredictionModal] = useState(false);
@@ -366,10 +442,17 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
 
         {liveFeed.map((post, i) => {
           const isBlurred = ch.type === 'paid' && !joined && i > 0;
-          const matches = post.matches.map(m => ({
+          const matches = post.matches.map((m: any) => ({
             team: `${m.home} vs ${m.away}`,
             odds: m.odds,
-            status: m.status as 'win' | 'loss' | 'pending',
+            // Firestore stores 'lost'; PredictionCard expects 'loss'
+            status: (m.status === 'lost' || m.status === 'loss' ? 'loss' : m.status === 'win' || m.status === 'won' ? 'win' : 'pending') as 'win' | 'loss' | 'pending',
+            isLive: !!m.isLive,
+            elapsed: m.elapsed,
+            score: m.isLive
+              ? `${m.currentHomeScore ?? 0} - ${m.currentAwayScore ?? 0}`
+              : (m.homeScore !== undefined && m.awayScore !== undefined ? `${m.homeScore} - ${m.awayScore}` : undefined),
+            matchTime: m.matchTime || '',
           }));
 
           return (
@@ -379,13 +462,14 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
                   code={post.code}
                   userAvatar={ch.avatar}
                   userName={ch.name}
-                  userHandle={ch.handle}
+                  userHandle={String(ch.handle || '').replace(/^@+/, '')}
                   userStats={{ wins: post.wins, losses: post.losses, streak: ch.streak }}
                   verified={ch.verified}
                   matches={matches}
                   totalOdds={post.total}
                   timestamp={post.time}
                   reactions={post.reactions}
+                  {...({ postId: post.id, source: post.source, platform: post.platform, commentsCount: post.commentsCount, reasoning: post.reasoning, myReaction: myReactions[post.id] ?? null, onReact: (type: string) => handleReact(post.id, type) } as any)}
                 />
               </div>
             </div>
@@ -573,7 +657,7 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
             }));
             const tipData: Record<string, any> = {
               matches,
-              totalOdds: String(data.totalOdds || '0'),
+              totalOdds: String(data.totalOdds || ''),
               reasoning: data.reasoning || '',
               tipsterId: userId,
               tipsterName: currentUser?.name || currentUser?.displayName || '',
@@ -627,15 +711,15 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
                   odds: m.odds || '', prediction: m.prediction || '',
                   status: 'pending',
                 })),
-                totalOdds: String(data.totalOdds || '0'),
+                totalOdds: String(data.totalOdds || ''),
                 bookingCode: data.bookingCode || '',
-                platform: data.platform || 'betslip',
+                platform: data.platform || 'other',
                 tipsterId: userId,
                 tipsterName: currentUser?.name || currentUser?.displayName || '',
                 status: 'pending',
                 likesCount: 0,
                 commentsCount: 0,
-                source: 'betslip',
+                source: 'ocr',
                 createdAt: serverTimestamp(),
               };
               if (data.imageUrl && typeof data.imageUrl === 'string') {
@@ -1164,7 +1248,7 @@ function Leaderboard({ onSelect }: { onSelect: (name: string) => void }) {
           rank: i + 1,
           id: d.id,
           name: data.displayName || 'Tipster',
-          winRate: `${data.winRate || 0}%`,
+          winRate: `${String(data.winRate ?? 0).replace(/%/g, '')}%`,
           streak: data.streak || 0,
           members: data.followersCount || 0,
           badge: i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : '',
@@ -1276,12 +1360,19 @@ export function PredictionsPage() {
               status: (m.status || 'pending') as 'win' | 'lost' | 'pending',
               matchTime: m.matchTime || m.time || '',
               prediction: m.prediction || '',
+              isLive: !!m.isLive,
+              elapsed: m.elapsed,
+              currentHomeScore: m.currentHomeScore,
+              currentAwayScore: m.currentAwayScore,
+              homeScore: m.homeScore,
+              awayScore: m.awayScore,
+              league: m.league || '',
             })),
-            total: parseFloat(String(tip.totalOdds || tip.total || '0')),
+            total: parseFloat(String(tip.totalOdds || tip.total || '0')) || 0,
             wins: (tip.matches || []).filter((m: any) => m.status === 'win').length,
             losses: (tip.matches || []).filter((m: any) => m.status === 'lost').length,
             pending: (tip.matches || []).filter((m: any) => m.status === 'pending').length,
-            reactions: { like: tip.likesCount || 0, heart: 0, fire: 0, laugh: 0, wow: 0 },
+            reactions: (() => { const rc = tip.reactionCounts || {}; const n = (v: any) => Math.max(0, Number(v) || 0); return { like: n(rc.like ?? tip.likesCount), heart: n(rc.heart), fire: n(rc.fire), laugh: n(rc.laugh), wow: n(rc.wow) }; })(),
             likesCount: tip.likesCount || 0,
             commentsCount: tip.commentsCount || 0,
           };
@@ -1292,7 +1383,7 @@ export function PredictionsPage() {
           handle: `@${(data.name || '').toLowerCase().replace(/\s/g, '').replace(/^@/, '')}`,
           verified: data.verified || false,
           members: data.subscribers || 0,
-          winRate: `${data.winRate || 0}%`,
+          winRate: `${String(data.winRate ?? 0).replace(/%/g, '')}%`,
           streak: data.streak || 0,
           type: data.type || 'free',
           price: data.type === 'paid' ? `₦${(data.price || 0).toLocaleString()}/mo` : null,

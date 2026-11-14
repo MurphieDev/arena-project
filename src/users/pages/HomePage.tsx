@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom';
 import { useState, useEffect, useRef, type MouseEvent } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -255,6 +256,7 @@ function PostCard({ post, onPostClick, onUserClick, onShare, currentUserId }: {
   onMore?: (post: Post) => void;
   currentUserId?: string | null;
 }) {
+  const navigate = useNavigate();
   const [liked, setLiked] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [reposted, setReposted] = useState(false);
@@ -439,10 +441,30 @@ function PostCard({ post, onPostClick, onUserClick, onShare, currentUserId }: {
           )}
 
           {post.video && (
-            <div className="mb-3 rounded-2xl overflow-hidden border border-[#1f1f1f]" onClick={e => e.stopPropagation()}>
-              <video src={post.video} controls className="w-full h-auto rounded-2xl" />
+          post.video.startsWith('blob:') ? (
+            <div className="mb-3 rounded-2xl border border-[#1f1f1f] bg-[#0d0d0d] px-4 py-6 text-center text-xs text-[#71767b]">
+              This video is no longer available
             </div>
-          )}
+          ) : (
+            <div
+              className="relative mb-3 rounded-2xl overflow-hidden border border-[#1f1f1f] bg-black cursor-pointer"
+              onClick={(e) => { e.stopPropagation(); navigate('/videos?v=' + post.id); }}
+            >
+              <video
+                src={post.video + '#t=0.1'}
+                muted
+                playsInline
+                preload="metadata"
+                className="w-full max-h-[480px] object-contain bg-black pointer-events-none"
+              />
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className="w-14 h-14 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center">
+                  <svg viewBox="0 0 24 24" className="w-7 h-7 text-white fill-white ml-0.5"><path d="M8 5v14l11-7z" /></svg>
+                </div>
+              </div>
+            </div>
+          )
+        )}
 
           {post.poll && <PollDisplay poll={post.poll} />}
 
@@ -505,8 +527,21 @@ function timeAgo(timestamp: any): string {
 }
 
 // ── Home Page ─────────────────────────────────────────────────
+// Upload a temporary blob: URL to Cloudinary and return the permanent link
+async function uploadToCloudinary(blobUrl: string, kind: 'video' | 'image'): Promise<string> {
+  const blob = await (await fetch(blobUrl)).blob();
+  const body = new FormData();
+  body.append('file', blob);
+  body.append('upload_preset', 'arena_videos');
+  const res = await fetch(`https://api.cloudinary.com/v1_1/dqkjsrjeh/${kind}/upload`, { method: 'POST', body });
+  const data = await res.json();
+  if (!data.secure_url) throw new Error((data.error && data.error.message) || 'Upload failed');
+  return data.secure_url as string;
+}
+
 export function HomePage() {
   const { user } = useAuth();
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'trending' | 'new' | 'following' | 'video'>('trending');
   const [showModal, setShowModal] = useState(false);
@@ -585,6 +620,19 @@ export function HomePage() {
 
   const handleNewPost = async (text: string, image?: string, video?: string) => {
     if (!user) return;
+    let videoUrl: string | null = video || null;
+    if (videoUrl && videoUrl.startsWith('blob:')) {
+      setUploadingMedia(true);
+      try {
+        videoUrl = await uploadToCloudinary(videoUrl, 'video');
+      } catch (err) {
+        console.error('Video upload failed:', err);
+        setUploadingMedia(false);
+        alert('Your video could not be uploaded, so the post was not published. Check your connection and try again.');
+        return;
+      }
+      setUploadingMedia(false);
+    }
     try {
       await addDoc(collection(db, 'posts'), {
         userId: (user as any).id || (user as any).uid || '',
@@ -594,7 +642,7 @@ export function HomePage() {
         tipster: (user as any).role === 'tipster',
         content: text,
         image: image || null,
-        video: video || null,
+        video: videoUrl,
         tag: 'Sports',
         likes: 0,
         comments: 0,
@@ -633,6 +681,12 @@ export function HomePage() {
 
   return (
     <div className="relative">
+      {uploadingMedia && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-2 rounded-full bg-[#0f0f11] border border-[#2a2a30] px-4 py-2 shadow-xl">
+          <div className="w-4 h-4 rounded-full border-2 border-[#ef4444] border-t-transparent animate-spin" />
+          <span className="text-xs font-bold text-white">Uploading video… keep this page open</span>
+        </div>
+      )}
       <AnimatePresence mode="wait">
         {!selectedPost && !selectedMatch && !selectedUser ? (
           <motion.div

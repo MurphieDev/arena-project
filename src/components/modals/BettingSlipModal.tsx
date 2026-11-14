@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Send, Upload, Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { BETTING_PLATFORMS, detectPlatform } from '../../config/bettingPlatforms';
+import { PlatformLogo } from '../PlatformLogo';
 
 interface BettingSlipModalProps {
   isOpen: boolean;
@@ -120,6 +122,8 @@ export function BettingSlipModal({ isOpen, onClose, onSubmit }: BettingSlipModal
   const [caption, setCaption] = useState('');
   const [loading, setLoading] = useState(false);
   const [ocrResult, setOcrResult] = useState<any>(null);
+  const [platform, setPlatform] = useState('');
+  const [platformAuto, setPlatformAuto] = useState(false);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -139,6 +143,8 @@ export function BettingSlipModal({ isOpen, onClose, onSubmit }: BettingSlipModal
         const data = await res.json();
         const text = data?.ParsedResults?.[0]?.ParsedText || '';
         const parsed = parseOCRText(text);
+        const detected = detectPlatform(text);
+        if (detected) { setPlatform(detected); setPlatformAuto(true); }
 
         // Try to enrich with fixtureIds from API-Football
         const today = new Date().toISOString().split('T')[0];
@@ -215,12 +221,15 @@ export function BettingSlipModal({ isOpen, onClose, onSubmit }: BettingSlipModal
       matches,
       bookingCode: ocrResult?.bookingCode || '',
       totalOdds: ocrResult?.totalOdds || '',
-      platform: 'sportybet',
+      platform: platform || 'other',
+      source: 'ocr',
     });
     setImageBase64('');
     setPreview('');
     setCaption('');
     setOcrResult(null);
+    setPlatform('');
+    setPlatformAuto(false);
     onClose();
   };
 
@@ -323,6 +332,31 @@ export function BettingSlipModal({ isOpen, onClose, onSubmit }: BettingSlipModal
                     )}
                   </div>
                 )}
+
+                <div>
+                  <label className="text-xs font-bold text-[#71767b] uppercase mb-2 block">Betting platform</label>
+                  <div className="flex flex-wrap gap-2">
+                    {BETTING_PLATFORMS.map(p => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => { setPlatform(p.id); setPlatformAuto(false); }}
+                        className={cn(
+                          'flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-xs font-bold transition-all',
+                          platform === p.id
+                            ? 'border-[#ef4444] bg-[#ef4444]/10 text-white'
+                            : 'border-[#1f1f1f] bg-[#111] text-[#71767b] hover:text-white'
+                        )}
+                      >
+                        <PlatformLogo platform={p.id} size={16} />
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                  {platformAuto && platform && (
+                    <p className="text-[10px] text-green-400 mt-1">Detected from your slip — tap another to change it</p>
+                  )}
+                </div>
 
                 <div>
                   <label className="text-xs font-bold text-[#71767b] uppercase mb-2 block">Caption (optional)</label>

@@ -253,9 +253,11 @@ exports.handler = async function(event) {
 
       const tips = await fsList(`channels/${chId}/tips`, token);
       const pending = tips.filter(t => fromDoc(t).status === 'pending');
-      if (!pending.length) continue;
+      if (pending.length) console.log(`Channel "${chName}": ${pending.length} pending`);
 
-      console.log(`Channel "${chName}": ${pending.length} pending`);
+      // Track the latest status of every tip so stats include tips settled in this run
+      const finalStatus = {};
+      tips.forEach(t => { finalStatus[t.name.split('/').pop()] = fromDoc(t).status; });
 
       for (const tip of pending) {
         const tipId = tip.name.split('/').pop();
@@ -310,6 +312,7 @@ exports.handler = async function(event) {
 
         if (anyLost) allSettled = true;
         const tipStatus = allSettled ? (anyLost ? 'lost' : 'won') : 'pending';
+        finalStatus[tipId] = tipStatus;
 
         await fsPatch(`channels/${chId}/tips/${tipId}`, {
           matches: tv(updated),
@@ -329,6 +332,34 @@ exports.handler = async function(event) {
               createdAt: { timestampValue: new Date().toISOString() },
             }, token);
           }
+        }
+      }
+
+      // ── Accuracy: computed from every settled tip, so it is always correct ──
+      const settledTips = tips
+        .map(t => ({ id: t.name.split('/').pop(), created: t.createTime }))
+        .map(t => ({ ...t, status: finalStatus[t.id] }))
+        .filter(t => t.status === 'won' || t.status === 'lost')
+        .sort((a, b) => new Date(b.created) - new Date(a.created));
+      const wonCount = settledTips.filter(t => t.status === 'won').length;
+      const lostCount = settledTips.length - wonCount;
+      const winRate = settledTips.length ? Math.round((wonCount / settledTips.length) * 100) : 0;
+      let streak = 0;
+      for (const t of settledTips) { if (t.status === 'won') streak++; else break; }
+
+      const statFields = {
+        winRate: tv(winRate), streak: tv(streak), wonTips: tv(wonCount), lostTips: tv(lostCount),
+      };
+      const changed = chData.winRate !== winRate || chData.streak !== streak
+        || chData.wonTips !== wonCount || chData.lostTips !== lostCount;
+      if (changed) {
+        const r1 = await fsPatch(`channels/${chId}`, statFields, token);
+        console.log(r1 && r1.error
+          ? `  ⚠️ Could not update channel stats: ${r1.error.message}`
+          : `  📊 "${chName}" → ${winRate}% (${wonCount}W/${lostCount}L, streak ${streak})`);
+        if (tipsterId) {
+          const r2 = await fsPatch(`users/${tipsterId}`, statFields, token);
+          if (r2 && r2.error) console.log(`  ⚠️ Could not update tipster stats: ${r2.error.message}`);
         }
       }
     }
