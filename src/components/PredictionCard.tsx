@@ -67,10 +67,12 @@ function Avatar({ name, image }: { name: string; image?: string }) {
 }
 
 function MatchRow({ m }: { m: PredictionCardMatch }) {
+  // a settled match can never be live
+  const live = m.status === 'pending' && !!m.isLive;
   const hasOdds = m.odds !== undefined && m.odds !== null && String(m.odds).trim() !== '' && Number(m.odds) !== 0;
 
   let sub = '';
-  if (m.isLive) sub = 'LIVE' + (m.elapsed ? ` · ${m.elapsed}'` : '');
+  if (live) sub = 'LIVE' + (m.elapsed ? ` · ${m.elapsed}'` : '');
   else if (m.status !== 'pending' && m.score) sub = `Full time · ${m.score}`;
   else if (m.status === 'pending' && m.matchTime) sub = `Kick-off ${m.matchTime}`;
 
@@ -80,8 +82,8 @@ function MatchRow({ m }: { m: PredictionCardMatch }) {
         'flex items-center gap-2 rounded-xl px-3 py-2.5 border',
         m.status === 'win' && 'bg-green-500/5 border-green-500/20',
         m.status === 'loss' && 'bg-red-500/5 border-red-500/25',
-        m.status === 'pending' && m.isLive && 'bg-red-500/10 border-red-500/30',
-        m.status === 'pending' && !m.isLive && 'bg-[#1a1a1d] border-transparent'
+        m.status === 'pending' && live && 'bg-red-500/10 border-red-500/30',
+        m.status === 'pending' && !live && 'bg-[#1a1a1d] border-transparent'
       )}
     >
       <span className="w-5 flex items-center justify-center shrink-0 text-sm">
@@ -89,7 +91,7 @@ function MatchRow({ m }: { m: PredictionCardMatch }) {
           <span className="text-green-400 font-black">✓</span>
         ) : m.status === 'loss' ? (
           <span className="text-red-400 font-black">✗</span>
-        ) : m.isLive ? (
+        ) : live ? (
           <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" />
         ) : (
           <span>⏳</span>
@@ -98,10 +100,10 @@ function MatchRow({ m }: { m: PredictionCardMatch }) {
       <div className="flex-1 min-w-0">
         <p className="text-sm text-white font-semibold truncate">{m.team}</p>
         {sub && (
-          <p className={cn('text-[10px] font-bold mt-0.5', m.isLive ? 'text-red-400' : 'text-[#71767b]')}>{sub}</p>
+          <p className={cn('text-[10px] font-bold mt-0.5', live ? 'text-red-400' : 'text-[#71767b]')}>{sub}</p>
         )}
       </div>
-      {m.isLive && m.score && <span className="text-xs font-black text-red-400 shrink-0">{m.score}</span>}
+      {live && m.score && <span className="text-xs font-black text-red-400 shrink-0">{m.score}</span>}
       {hasOdds && <span className="text-xs text-[#71767b] font-semibold shrink-0">{m.odds}</span>}
     </div>
   );

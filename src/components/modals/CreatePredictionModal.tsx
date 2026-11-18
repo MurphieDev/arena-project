@@ -6,6 +6,7 @@ import { cn } from '../../lib/utils';
 interface SelectedGame {
   id: string;
   fixtureId?: number;
+  kickoff?: string;
   home: string;
   away: string;
   odds: string;
@@ -72,6 +73,7 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
       setAvailableGames(fixtures.map((f: any) => ({
         id: String(f.fixture?.id),
         fixtureId: f.fixture?.id,
+        kickoff: f.fixture?.date || '',
         leagueId: f.league?.id,
         home: f.teams?.home?.name || '',
         away: f.teams?.away?.name || '',
@@ -131,6 +133,7 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
     const matches: SelectedGame[] = games.map(g => ({
       id: g.id,
       fixtureId: g.fixtureId || null,
+      kickoff: g.kickoff || '',
       leagueId: g.leagueId || null,
       home: g.home,
       away: g.away,

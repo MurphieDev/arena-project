@@ -40,6 +40,7 @@ interface Match {
   matchTime?: string;
   prediction?: string;
   isLive?: boolean;
+  liveAt?: number;
   elapsed?: number;
   currentHomeScore?: number;
   currentAwayScore?: number;
@@ -195,6 +196,10 @@ function ActionMenuItem({
 }
 
 // ── Channel Feed ──────────────────────────────────────────────
+// A match counts as live only while pending AND recently confirmed live by the verifier
+const isFreshLive = (m: any) =>
+  m.status === 'pending' && !!m.isLive && !!m.liveAt && Date.now() - Number(m.liveAt) < 3 * 3600 * 1000;
+
 function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: () => void; isTipster?: boolean }) {
   const { user } = useAuth();
   const currentUser = user as any;
@@ -202,6 +207,7 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
   const [joined, setJoined] = useState(ch.joined);
   const [liveFeed, setLiveFeed] = useState<FeedPost[]>(ch.feed || []);
   const [myReactions, setMyReactions] = useState<Record<string, string | null>>({});
+  const isOwner = !!userId && ch.ownerId === userId;
 
   // Real-time tips listener
   useEffect(() => {
@@ -214,7 +220,7 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
           home: m.home || '', away: m.away || '', odds: m.odds || '',
           status: (m.status || 'pending') as 'win' | 'lost' | 'pending',
           matchTime: m.matchTime || '', prediction: m.prediction || '',
-          isLive: !!m.isLive, elapsed: m.elapsed,
+          isLive: !!m.isLive, elapsed: m.elapsed, liveAt: m.liveAt,
           currentHomeScore: m.currentHomeScore, currentAwayScore: m.currentAwayScore,
           homeScore: m.homeScore, awayScore: m.awayScore, league: m.league || '',
         }));
@@ -327,11 +333,7 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
       <div className="border-b border-[#1f1f1f] shrink-0 relative bg-black">
         {/* Cover Photo */}
         <div className="h-24 md:h-28 relative overflow-hidden bg-[#111]">
-          <img
-            src={ch.coverImage || "https://images.unsplash.com/photo-1540747737956-378724044282?q=80&w=800"}
-            alt="Cover"
-            className="w-full h-full object-cover"
-          />
+          {ch.coverImage ? (<img src={ch.coverImage} alt="" className="w-full h-full object-cover" />) : (<div className="w-full h-full object-cover bg-gradient-to-br from-[#7f1d1d]/60 via-[#140808] to-black" />)}
           <div className="absolute inset-0 bg-black/45" />
           <button onClick={onBack} className="absolute top-3 left-3 p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white transition-colors z-20">
             <ArrowLeft className="w-4 h-4" />
@@ -447,11 +449,11 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
             odds: m.odds,
             // Firestore stores 'lost'; PredictionCard expects 'loss'
             status: (m.status === 'lost' || m.status === 'loss' ? 'loss' : m.status === 'win' || m.status === 'won' ? 'win' : 'pending') as 'win' | 'loss' | 'pending',
-            isLive: !!m.isLive,
-            elapsed: m.elapsed,
-            score: m.isLive
+            isLive: isFreshLive(m),
+            elapsed: isFreshLive(m) ? m.elapsed : undefined,
+            score: isFreshLive(m)
               ? `${m.currentHomeScore ?? 0} - ${m.currentAwayScore ?? 0}`
-              : (m.homeScore !== undefined && m.awayScore !== undefined ? `${m.homeScore} - ${m.awayScore}` : undefined),
+              : (m.homeScore != null && m.awayScore != null ? `${m.homeScore} - ${m.awayScore}` : undefined),
             matchTime: m.matchTime || '',
           }));
 
@@ -479,7 +481,7 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
 
       {/* ── Pinned input bar — always visible at the bottom ── */}
       <div className="shrink-0 border-t border-[#1f1f1f] bg-black">
-        {isTipster ? (
+        {isOwner ? (
           <div className="flex items-center gap-3 px-4 py-3 bg-gradient-to-t from-black/50 to-black/20 backdrop-blur">
             {/* Action Button - Tipsters only */}
             <button
@@ -654,6 +656,9 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
               matchTime: m.matchTime || '',
               league: m.league || '',
               date: m.date || '',
+              fixtureId: m.fixtureId || null,
+              leagueId: m.leagueId || null,
+              kickoff: m.kickoff || '',
             }));
             const tipData: Record<string, any> = {
               matches,
@@ -710,6 +715,11 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
                   home: m.home || '', away: m.away || '',
                   odds: m.odds || '', prediction: m.prediction || '',
                   status: 'pending',
+              fixtureId: m.fixtureId || null,
+              leagueId: m.leagueId || null,
+              kickoff: m.kickoff || '',
+              league: m.league || '',
+              matchTime: m.matchTime || '',
                 })),
                 totalOdds: String(data.totalOdds || ''),
                 bookingCode: data.bookingCode || '',
@@ -1034,11 +1044,7 @@ function ChannelInfoModal({ isOpen, onClose, ch, joined, onJoinToggle }: Channel
           >
             {/* Header Profile Cover */}
             <div className="h-28 relative flex items-end px-6 bg-[#111] overflow-hidden">
-              <img
-                src={ch.coverImage || "https://images.unsplash.com/photo-1540747737956-378724044282?q=80&w=800"}
-                alt="Cover"
-                className="absolute inset-0 w-full h-full object-cover"
-              />
+              {ch.coverImage ? (<img src={ch.coverImage} alt="" className="absolute inset-0 w-full h-full object-cover" />) : (<div className="absolute inset-0 w-full h-full object-cover bg-gradient-to-br from-[#7f1d1d]/60 via-[#140808] to-black" />)}
               <div className="absolute inset-0 bg-black/35" />
               <button 
                 onClick={onClose} 
@@ -1361,7 +1367,7 @@ export function PredictionsPage() {
               matchTime: m.matchTime || m.time || '',
               prediction: m.prediction || '',
               isLive: !!m.isLive,
-              elapsed: m.elapsed,
+              elapsed: m.elapsed, liveAt: m.liveAt,
               currentHomeScore: m.currentHomeScore,
               currentAwayScore: m.currentAwayScore,
               homeScore: m.homeScore,

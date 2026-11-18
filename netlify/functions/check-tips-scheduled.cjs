@@ -6,6 +6,7 @@ const API_FOOTBALL_KEY = process.env.API_FOOTBALL_KEY;
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'sport-x-af95c';
 const VERIFY_EMAIL = process.env.VERIFY_EMAIL || 'tipverify@arena.app';
 const VERIFY_PASSWORD = process.env.VERIFY_PASSWORD || 'ArenaVerify2026!';
+const ADMIN_SECRET = process.env.ADMIN_SECRET || 'arena-admin-2024';
 
 // ── HTTP helper ────────────────────────────────────────────────
 function req(options, body) {
@@ -96,7 +97,7 @@ function fromDoc(doc) {
   return Object.fromEntries(Object.entries(doc.fields).map(([k, v]) => [k, fv(v)]));
 }
 
-// ── API Football ───────────────────────────────────────────────
+// ── API-Football ───────────────────────────────────────────────
 function apiFootball(path) {
   return new Promise(resolve => {
     const r = https.request({
@@ -140,76 +141,64 @@ function teamMatch(a, b) {
   return wa.length > 0 && wb.length > 0 && wb.some(w => wa.includes(w));
 }
 
-// ── Check a single match ───────────────────────────────────────
-async function checkMatch(home, away, fixtureId, matchDate) {
-  // Method 1: Direct fixture lookup by ID (most reliable)
-  if (fixtureId) {
-    const res = await apiFootball(`/fixtures?id=${fixtureId}`);
-    if (res.length > 0) {
-      const f = res[0];
-      const s = f.fixture?.status?.short;
-      const h = f.goals?.home ?? 0, a = f.goals?.away ?? 0;
-      if (['FT','AET','PEN'].includes(s)) return { status: 'finished', homeScore: h, awayScore: a };
-      if (['1H','HT','2H','ET','P','BT'].includes(s)) return { status: 'live', homeScore: h, awayScore: a, elapsed: f.fixture?.status?.elapsed||0 };
-      if (['CANC','PST','ABD'].includes(s)) return { status: 'void' };
-      return { status: 'scheduled', date: f.fixture?.date };
-    }
-  }
+// ── Looking up a match (few API calls: results are cached for the whole run) ──
+let dayCache = {};   // 'YYYY-MM-DD' -> fixtures (reset on every run so warm containers never serve stale scores)
+let idCache = {};    // fixtureId -> fixture
 
-  // Method 2: Search by date range - no team search needed
-  const today = new Date().toISOString().split('T')[0];
-  const sixtyAgo = new Date(Date.now() - 60 * 86400000).toISOString().split('T')[0];
-  const thirtyAhead = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
-  
-  // If we have a match date, search that specific date first
-  const datesToCheck = [];
-  if (matchDate) {
-    const d = new Date(matchDate).toISOString().split('T')[0];
-    datesToCheck.push(d);
-    // Also check day before and after in case of timezone differences
-    datesToCheck.push(new Date(new Date(matchDate).getTime() + 86400000).toISOString().split('T')[0]);
-    datesToCheck.push(new Date(new Date(matchDate).getTime() - 86400000).toISOString().split('T')[0]);
+async function fixturesOn(date) {
+  if (!dayCache[date]) {
+    dayCache[date] = await apiFootball(`/fixtures?date=${date}`);
+    console.log(`  [API] ${date}: ${dayCache[date].length} fixtures`);
   }
-  
-  // Generate date list for last 60 days + next 30 days
-  const allDates = [];
-  for (let i = -60; i <= 30; i++) {
-    allDates.push(new Date(Date.now() + i * 86400000).toISOString().split('T')[0]);
+  return dayCache[date];
+}
+
+async function fixtureById(id) {
+  if (!(id in idCache)) {
+    const r = await apiFootball(`/fixtures?id=${id}`);
+    idCache[id] = r[0] || null;
   }
-  
-  // Check specific dates first, then broader range
-  const checkDates = datesToCheck.length > 0 ? datesToCheck : [today];
-  
-  // First try specific dates
-  for (const date of checkDates) {
-    const fixtures = await apiFootball(`/fixtures?date=${date}`);
-    console.log(`  [API] Date ${date}: ${fixtures.length} fixtures`);
-    for (const f of fixtures) {
-      if (teamMatch(f.teams?.home?.name, home) && teamMatch(f.teams?.away?.name, away)) {
-        const s = f.fixture?.status?.short;
-        console.log(`  [FOUND] ${f.teams.home.name} vs ${f.teams.away.name} (${s})`);
-        if (['FT','AET','PEN'].includes(s)) return { status: 'finished', homeScore: f.goals.home||0, awayScore: f.goals.away||0 };
-        if (['1H','HT','2H','ET','P','BT'].includes(s)) return { status: 'live', homeScore: f.goals.home||0, awayScore: f.goals.away||0, elapsed: f.fixture?.status?.elapsed||0 };
-        if (['CANC','PST'].includes(s)) return { status: 'void' };
-        return { status: 'scheduled', date: f.fixture?.date };
-      }
+  return idCache[id];
+}
+
+function describe(f) {
+  const s = f.fixture && f.fixture.status && f.fixture.status.short;
+  const base = {
+    fixtureId: f.fixture.id,
+    kickoff: f.fixture.date,
+    homeScore: (f.goals && f.goals.home) ?? 0,
+    awayScore: (f.goals && f.goals.away) ?? 0,
+  };
+  if (['FT', 'AET', 'PEN'].includes(s)) return Object.assign({ status: 'finished' }, base);
+  if (['1H', 'HT', '2H', 'ET', 'BT', 'P', 'LIVE'].includes(s)) {
+    return Object.assign({ status: 'live', elapsed: (f.fixture.status && f.fixture.status.elapsed) || 0 }, base);
+  }
+  if (['CANC', 'PST', 'ABD'].includes(s)) return Object.assign({ status: 'void' }, base);
+  return Object.assign({ status: 'scheduled' }, base);
+}
+
+async function checkMatch(home, away, fixtureId, kickoff, createdIso) {
+  // 1. A saved fixture id is exact and costs one call
+  if (fixtureId) {
+    const f = await fixtureById(fixtureId);
+    if (f) return describe(f);
+  }
+  // 2. Otherwise look through the few days this tip could belong to
+  const anchor = new Date(kickoff || createdIso || Date.now());
+  const base = isNaN(anchor.getTime()) ? new Date() : anchor;
+  const dates = [];
+  for (let i = -1; i <= 3; i++) {
+    const d = new Date(base.getTime() + i * 86400000);
+    if (d.getTime() <= Date.now() + 86400000) dates.push(d.toISOString().split('T')[0]);
+  }
+  for (const date of Array.from(new Set(dates))) {
+    const list = await fixturesOn(date);
+    const f = list.find(x => x && x.teams && teamMatch(x.teams.home && x.teams.home.name, home) && teamMatch(x.teams.away && x.teams.away.name, away));
+    if (f) {
+      console.log(`  [FOUND] ${f.teams.home.name} vs ${f.teams.away.name} on ${date} (id ${f.fixture.id})`);
+      return describe(f);
     }
   }
-  
-  // Then try from/to range
-  const fixtures = await apiFootball(`/fixtures?from=${sixtyAgo}&to=${thirtyAhead}`);
-  console.log(`  [API] Range search: ${fixtures.length} fixtures`);
-  for (const f of fixtures) {
-    if (teamMatch(f.teams?.home?.name, home) && teamMatch(f.teams?.away?.name, away)) {
-      const s = f.fixture?.status?.short;
-      console.log(`  [FOUND] ${f.teams.home.name} vs ${f.teams.away.name} (${s})`);
-      if (['FT','AET','PEN'].includes(s)) return { status: 'finished', homeScore: f.goals.home||0, awayScore: f.goals.away||0 };
-      if (['1H','HT','2H','ET','P','BT'].includes(s)) return { status: 'live', homeScore: f.goals.home||0, awayScore: f.goals.away||0, elapsed: f.fixture?.status?.elapsed||0 };
-      if (['CANC','PST'].includes(s)) return { status: 'void' };
-      return { status: 'scheduled', date: f.fixture?.date };
-    }
-  }
-  
   return { status: 'not_found' };
 }
 
@@ -232,13 +221,15 @@ function evaluate(pred, h, a) {
   return null;
 }
 
+const CLEAR_LIVE = { isLive: false, liveAt: null, elapsed: null, currentHomeScore: null, currentAwayScore: null };
+
 // ── Main ───────────────────────────────────────────────────────
 exports.handler = async function(event) {
+  dayCache = {}; idCache = {};
   try {
     console.log('🔄 Tip verification started:', new Date().toISOString());
     const token = await getToken();
     console.log('✅ Auth OK');
-
 
     let checked = 0, settled = 0;
 
@@ -255,7 +246,7 @@ exports.handler = async function(event) {
       const pending = tips.filter(t => fromDoc(t).status === 'pending');
       if (pending.length) console.log(`Channel "${chName}": ${pending.length} pending`);
 
-      // Track the latest status of every tip so stats include tips settled in this run
+      // latest status of every tip, so accuracy includes tips settled in this run
       const finalStatus = {};
       tips.forEach(t => { finalStatus[t.name.split('/').pop()] = fromDoc(t).status; });
 
@@ -266,14 +257,18 @@ exports.handler = async function(event) {
         if (!matches.length) continue;
 
         checked++;
-        let allSettled = true, anyLost = false;
+        let allSettled = true, anyLost = false, anyWon = false;
         const updated = [];
+        const ageDays = tip.createTime ? (Date.now() - new Date(tip.createTime).getTime()) / 86400000 : 0;
 
         for (const match of matches) {
           const st = match.status || 'pending';
-          if (['win','lost','void'].includes(st)) {
+
+          // already settled: just make sure no stale LIVE flag is left behind
+          if (['win', 'lost', 'void'].includes(st)) {
             if (st === 'lost') anyLost = true;
-            updated.push(match);
+            if (st === 'win') anyWon = true;
+            updated.push(match.isLive ? Object.assign({}, match, CLEAR_LIVE) : match);
             continue;
           }
 
@@ -281,43 +276,70 @@ exports.handler = async function(event) {
           const away = match.away || '';
           const pred = match.prediction || tipData.prediction || '';
           const fId = match.fixtureId || null;
+          let kickoff = match.kickoff || '';
+          if (!kickoff && /^\d{4}-\d{2}-\d{2}$/.test(match.date || '')) kickoff = match.date + 'T00:00:00Z';
+
+          // not started yet: don't spend an API call
+          if (kickoff && new Date(kickoff).getTime() > Date.now() + 10 * 60 * 1000) {
+            console.log(`  "${home}" vs "${away}" → kick-off not reached yet`);
+            allSettled = false; updated.push(match); continue;
+          }
+          // never located and old: stop spending API calls on it
+          if (!fId && ageDays > 7) {
+            console.log(`  "${home}" vs "${away}" → not found after 7 days, no longer searching`);
+            allSettled = false; updated.push(match); continue;
+          }
 
           console.log(`  "${home}" vs "${away}" (fixtureId:${fId})`);
-          const result = await checkMatch(home, away, fId, match.matchDate || match.date || null);
+          const result = await checkMatch(home, away, fId, kickoff, tip.createTime);
           console.log(`  → ${result.status}`);
+          // remember the fixture so every later run is one exact lookup
+          const found = result.fixtureId ? { fixtureId: result.fixtureId, kickoff: result.kickoff || kickoff } : {};
 
-          if (result.status === 'not_found' || result.status === 'scheduled') {
+          if (result.status === 'not_found') { allSettled = false; updated.push(match); continue; }
+
+          if (result.status === 'scheduled') {
             allSettled = false;
-            updated.push(Object.assign({}, match, result.status === 'scheduled' ? { matchDate: result.date } : {}));
+            updated.push(Object.assign({}, match, found, match.isLive ? CLEAR_LIVE : {}));
             continue;
           }
+
           if (result.status === 'live') {
             allSettled = false;
-            updated.push(Object.assign({}, match, { isLive: true, currentHomeScore: result.homeScore, currentAwayScore: result.awayScore, elapsed: result.elapsed }));
+            updated.push(Object.assign({}, match, found, {
+              isLive: true, liveAt: Date.now(), elapsed: result.elapsed,
+              currentHomeScore: result.homeScore, currentAwayScore: result.awayScore,
+            }));
             continue;
           }
+
           if (result.status === 'void') {
-            updated.push(Object.assign({}, match, { status: 'void' }));
+            updated.push(Object.assign({}, match, found, CLEAR_LIVE, { status: 'void' }));
             continue;
           }
+
           if (result.status === 'finished') {
             const won = evaluate(pred, result.homeScore, result.awayScore);
-            if (won === null) { allSettled = false; updated.push(match); continue; }
+            if (won === null) {
+              console.log(`  ⚠️ can't evaluate prediction "${pred}"`);
+              allSettled = false;
+              updated.push(Object.assign({}, match, found, CLEAR_LIVE, { homeScore: result.homeScore, awayScore: result.awayScore }));
+              continue;
+            }
             const ns = won ? 'win' : 'lost';
-            if (!won) anyLost = true;
-            updated.push(Object.assign({}, match, { status: ns, homeScore: result.homeScore, awayScore: result.awayScore }));
+            if (won) anyWon = true; else anyLost = true;
+            updated.push(Object.assign({}, match, found, CLEAR_LIVE, { status: ns, homeScore: result.homeScore, awayScore: result.awayScore }));
             console.log(`  ✅ ${home} ${result.homeScore}-${result.awayScore} ${away} → ${ns}`);
           }
         }
 
-        if (anyLost) allSettled = true;
-        const tipStatus = allSettled ? (anyLost ? 'lost' : 'won') : 'pending';
+        if (anyLost) allSettled = true;   // one lost leg loses the whole accumulator
+        const tipStatus = allSettled ? (anyLost ? 'lost' : (anyWon ? 'won' : 'void')) : 'pending';
         finalStatus[tipId] = tipStatus;
 
-        await fsPatch(`channels/${chId}/tips/${tipId}`, {
-          matches: tv(updated),
-          status: tv(tipStatus),
-        }, token);
+        if (JSON.stringify(updated) !== JSON.stringify(matches) || tipStatus !== 'pending') {
+          await fsPatch(`channels/${chId}/tips/${tipId}`, { matches: tv(updated), status: tv(tipStatus) }, token);
+        }
 
         if (tipStatus !== 'pending') {
           settled++;
@@ -326,7 +348,7 @@ exports.handler = async function(event) {
             await fsAdd('notifications', {
               userId: tv(tipsterId),
               type: tv('tip_result'),
-              title: tv(tipStatus === 'won' ? '✅ Tip Won!' : '❌ Tip Lost'),
+              title: tv(tipStatus === 'won' ? '✅ Tip Won!' : tipStatus === 'lost' ? '❌ Tip Lost' : '↩️ Tip Void'),
               message: tv(`Your tip in "${chName}" → ${tipStatus.toUpperCase()}`),
               read: tv(false),
               createdAt: { timestampValue: new Date().toISOString() },
@@ -338,7 +360,7 @@ exports.handler = async function(event) {
       // ── Accuracy: computed from every settled tip, so it is always correct ──
       const settledTips = tips
         .map(t => ({ id: t.name.split('/').pop(), created: t.createTime }))
-        .map(t => ({ ...t, status: finalStatus[t.id] }))
+        .map(t => Object.assign({}, t, { status: finalStatus[t.id] }))
         .filter(t => t.status === 'won' || t.status === 'lost')
         .sort((a, b) => new Date(b.created) - new Date(a.created));
       const wonCount = settledTips.filter(t => t.status === 'won').length;
@@ -347,12 +369,10 @@ exports.handler = async function(event) {
       let streak = 0;
       for (const t of settledTips) { if (t.status === 'won') streak++; else break; }
 
-      const statFields = {
-        winRate: tv(winRate), streak: tv(streak), wonTips: tv(wonCount), lostTips: tv(lostCount),
-      };
-      const changed = chData.winRate !== winRate || chData.streak !== streak
+      const statFields = { winRate: tv(winRate), streak: tv(streak), wonTips: tv(wonCount), lostTips: tv(lostCount) };
+      const statsChanged = chData.winRate !== winRate || chData.streak !== streak
         || chData.wonTips !== wonCount || chData.lostTips !== lostCount;
-      if (changed) {
+      if (statsChanged) {
         const r1 = await fsPatch(`channels/${chId}`, statFields, token);
         console.log(r1 && r1.error
           ? `  ⚠️ Could not update channel stats: ${r1.error.message}`
@@ -366,7 +386,7 @@ exports.handler = async function(event) {
 
     console.log(`✅ Done. Checked: ${checked}, Settled: ${settled}`);
     return { statusCode: 200, body: JSON.stringify({ success: true, checked, settled }) };
-  } catch(e) {
+  } catch (e) {
     console.error('❌ Error:', e.message);
     return { statusCode: 500, body: JSON.stringify({ error: e.message }) };
   }

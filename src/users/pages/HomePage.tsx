@@ -125,6 +125,7 @@ function PostModal({ onClose, onPost, onOpenPoll }: {
     setVideoName(file.name);
     // Show local preview immediately
     const localUrl = URL.createObjectURL(file);
+    pendingMedia.set(localUrl, file);
     setVideoPreview(localUrl);
     // Upload to Cloudinary for permanent URL
     try {
@@ -527,15 +528,25 @@ function timeAgo(timestamp: any): string {
 }
 
 // ── Home Page ─────────────────────────────────────────────────
-// Upload a temporary blob: URL to Cloudinary and return the permanent link
-async function uploadToCloudinary(blobUrl: string, kind: 'video' | 'image'): Promise<string> {
-  const blob = await (await fetch(blobUrl)).blob();
+// Files picked in the composer, keyed by their temporary blob: URL (so we upload the real file)
+const pendingMedia = new Map<string, File>();
+
+// Upload to Cloudinary and return the permanent link; errors carry Cloudinary's real reason
+async function uploadToCloudinary(localUrl: string, kind: 'video' | 'image'): Promise<string> {
+  const stored = pendingMedia.get(localUrl);
+  const blob: Blob = stored ? stored : await (await fetch(localUrl)).blob();
+  const mb = blob.size / (1024 * 1024);
   const body = new FormData();
   body.append('file', blob);
   body.append('upload_preset', 'arena_videos');
   const res = await fetch(`https://api.cloudinary.com/v1_1/dqkjsrjeh/${kind}/upload`, { method: 'POST', body });
-  const data = await res.json();
-  if (!data.secure_url) throw new Error((data.error && data.error.message) || 'Upload failed');
+  let data: any = {};
+  try { data = await res.json(); } catch { /* response was not JSON */ }
+  if (!res.ok || !data.secure_url) {
+    const reason = (data.error && data.error.message) || `HTTP ${res.status}`;
+    throw new Error(`${reason} (file is ${mb.toFixed(1)} MB)`);
+  }
+  pendingMedia.delete(localUrl);
   return data.secure_url as string;
 }
 
@@ -628,7 +639,7 @@ export function HomePage() {
       } catch (err) {
         console.error('Video upload failed:', err);
         setUploadingMedia(false);
-        alert('Your video could not be uploaded, so the post was not published. Check your connection and try again.');
+        alert('Your video could not be uploaded, so the post was not published.\n\nReason: ' + String((err as any)?.message || err));
         return;
       }
       setUploadingMedia(false);
