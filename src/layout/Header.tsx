@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, Mail } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { useUnreadCounts } from '../hooks/useUnreadCounts';
 
 interface HeaderProps {
   title?: string;
@@ -12,6 +13,8 @@ export function Header({
   onMenuClick,
 }: HeaderProps) {
   const navigate = useNavigate();
+  const { unreadMessages, unreadNotifications } = useUnreadCounts();
+  const badge = (n: number) => (n > 9 ? '9+' : String(n));
   const [scrolled, setScrolled] = useState(false);
 
   useEffect(() => {
@@ -53,19 +56,23 @@ export function Header({
         <div className="flex items-center gap-1">
           <button
             onClick={() => navigate('/messages')}
-            aria-label="Messages"
+            aria-label={unreadMessages > 0 ? `Messages (${unreadMessages} unread)` : 'Messages'}
             className="relative p-2 rounded-full hover:bg-white/10 transition-colors text-white min-h-touch min-w-touch flex items-center justify-center"
           >
             <Mail className="w-5 h-5" />
-            <span className="absolute top-0 right-0 w-4 h-4 bg-[#ef4444] text-white text-[10px] font-bold rounded-full flex items-center justify-center">2</span>
+            {unreadMessages > 0 && (
+              <span className="absolute top-0 right-0 min-w-[16px] h-4 px-1 bg-[#ef4444] text-white text-[10px] font-bold rounded-full flex items-center justify-center">{badge(unreadMessages)}</span>
+            )}
           </button>
           <button
             onClick={() => navigate('/notifications')}
-            aria-label="Notifications"
+            aria-label={unreadNotifications > 0 ? `Notifications (${unreadNotifications} unread)` : 'Notifications'}
             className="relative p-2 rounded-full hover:bg-white/10 transition-colors text-white min-h-touch min-w-touch flex items-center justify-center"
           >
             <Bell className="w-5 h-5" />
-            <span className="absolute top-0 right-0 w-4 h-4 bg-[#ef4444] text-white text-[10px] font-bold rounded-full flex items-center justify-center">9+</span>
+            {unreadNotifications > 0 && (
+              <span className="absolute top-0 right-0 min-w-[16px] h-4 px-1 bg-[#ef4444] text-white text-[10px] font-bold rounded-full flex items-center justify-center">{badge(unreadNotifications)}</span>
+            )}
           </button>
         </div>
 
