@@ -1,3 +1,4 @@
+import { callFn } from '../../lib/api';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -246,9 +247,9 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
         };
       });
       setLiveFeed(feed);
-    });
+    }, () => setLiveFeed([]));   // members-only tips: not allowed yet → empty, retried when `joined` changes
     return () => unsub();
-  }, [ch.id]);
+  }, [ch.id, joined]);
 
   // Which reaction (if any) has the current user left on each tip
   useEffect(() => {
@@ -827,6 +828,7 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
       <SubscriptionPaymentModal
         isOpen={showPaymentModal}
         onClose={() => setShowPaymentModal(false)}
+        channelId={ch.id}
         channelName={ch.name}
         price={ch.price || '₦2,500/mo'}
         onSuccess={() => setJoined(true)}
@@ -857,150 +859,97 @@ function ChannelFeed({ ch, onBack, isTipster = false }: { ch: Channel; onBack: (
 interface SubscriptionPaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
+  channelId: string;
   channelName: string;
   price: string;
   onSuccess: () => void;
 }
 
-function SubscriptionPaymentModal({ isOpen, onClose, channelName, price, onSuccess }: SubscriptionPaymentModalProps) {
+// Pays for a paid channel from the user's REAL wallet. The server does the charging
+// (see netlify/functions/channel-subscribe.cjs) — this screen only asks and shows the result.
+function SubscriptionPaymentModal({ isOpen, onClose, channelId, channelName, price, onSuccess }: SubscriptionPaymentModalProps) {
+  const { user } = useAuth();
+  const me = user as any;
+  const uid: string = me?.id || me?.uid || '';
+  const navigate = useNavigate();
   const [step, setStep] = useState<'details' | 'processing' | 'success'>('details');
-  const [selectedMethod, setSelectedMethod] = useState<'wallet' | 'card' | 'bank'>('wallet');
-  const [walletBalance] = useState(4500); // Mock wallet balance
+  const [balanceKobo, setBalanceKobo] = useState<number | null>(null);
+  const [error, setError] = useState('');
 
-  const handlePay = () => {
-    setStep('processing');
-    setTimeout(() => {
+  const priceNgn = Number((String(price).match(/[\d,]+/) || ['0'])[0].replace(/,/g, ''));
+  const priceKobo = priceNgn * 100;
+  const enough = balanceKobo !== null && balanceKobo >= priceKobo;
+  const fmt = (kobo: number) => `₦${(kobo / 100).toLocaleString('en-NG')}`;
+
+  useEffect(() => {
+    if (!isOpen || !uid) return;
+    setStep('details'); setError('');
+    const unsub = onSnapshot(doc(db, 'wallets', uid),
+      (snap) => setBalanceKobo(snap.exists() ? ((snap.data() as any).balanceKobo || 0) : 0),
+      () => setBalanceKobo(0));
+    return () => unsub();
+  }, [isOpen, uid]);
+
+  const handlePay = async () => {
+    setError(''); setStep('processing');
+    try {
+      await callFn('channel-subscribe', { channelId });
       setStep('success');
-      setTimeout(() => {
-        onSuccess();
-        onClose();
-        // Reset steps for future opens
-        setStep('details');
-      }, 1500);
-    }, 2000);
+      setTimeout(() => { onSuccess(); onClose(); setStep('details'); }, 1200);
+    } catch (e: any) {
+      setError(e.message || 'The payment could not be completed');
+      setStep('details');
+    }
   };
 
   return (
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          {/* Backdrop */}
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} className="fixed inset-0 bg-black/80 backdrop-blur-sm" />
           <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="fixed inset-0 bg-black/80 backdrop-blur-sm"
-          />
-
-          {/* Modal Container */}
-          <motion.div
-            initial={{ scale: 0.95, y: 15, opacity: 0 }}
-            animate={{ scale: 1, y: 0, opacity: 1 }}
-            exit={{ scale: 0.95, y: 15, opacity: 0 }}
-            transition={{ type: 'spring', damping: 25, stiffness: 350 }}
-            onClick={(e) => e.stopPropagation()}
+            initial={{ scale: 0.95, y: 15, opacity: 0 }} animate={{ scale: 1, y: 0, opacity: 1 }} exit={{ scale: 0.95, y: 15, opacity: 0 }}
+            transition={{ type: 'spring', damping: 25, stiffness: 350 }} onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md bg-[#0d0d0d] border border-[#1f1f1f] rounded-2xl overflow-hidden shadow-2xl relative z-10"
           >
-            {step === 'details' && (
+            {step === 'success' ? (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-4xl">✅</p>
+                <p className="text-base font-black text-white">You're in!</p>
+                <p className="text-xs text-[#71767b]">Opening {channelName}…</p>
+              </div>
+            ) : (
               <div className="p-6 space-y-5">
                 <div className="flex items-center justify-between border-b border-[#1f1f1f] pb-3">
-                  <h3 className="text-base font-black text-white">Subscribe to VIP</h3>
-                  <button onClick={onClose} className="p-1 rounded-lg hover:bg-white/5 text-[#71767b] hover:text-white transition-colors">
-                    <X className="w-5 h-5" />
-                  </button>
+                  <h3 className="text-base font-black text-white">Subscribe to {channelName}</h3>
+                  <button onClick={onClose} className="p-1 rounded-lg hover:bg-white/5 text-[#71767b] hover:text-white"><X className="w-5 h-5" /></button>
                 </div>
-
-                <div className="bg-[#151515] border border-[#1f1f1f] rounded-xl p-4 flex flex-col text-center">
-                  <p className="text-[10px] text-[#71767b] uppercase font-black tracking-wider mb-1">Channel</p>
-                  <p className="text-base font-bold text-white mb-2">{channelName}</p>
-                  <div className="h-px bg-[#1f1f1f] my-2" />
+                <div className="bg-[#151515] border border-[#1f1f1f] rounded-xl p-4 text-center">
                   <p className="text-2xl font-black text-[#ef4444]">{price}</p>
-                  <p className="text-[10px] text-[#71767b] mt-1">Billed monthly. Cancel anytime.</p>
+                  <p className="text-[10px] text-[#71767b] mt-1">30 days of access. Renew any time before it ends.</p>
                 </div>
-
-                <div className="space-y-2">
-                  <p className="text-xs font-bold text-[#71767b] px-1">Payment Method</p>
-                  
-                  {/* Pay via Wallet */}
-                  <button
-                    onClick={() => setSelectedMethod('wallet')}
-                    className={cn(
-                      "w-full flex items-center justify-between p-3.5 rounded-xl border transition-all text-left",
-                      selectedMethod === 'wallet'
-                        ? "border-[#ef4444] bg-[#ef4444]/5"
-                        : "border-[#1f1f1f] bg-[#090909] hover:bg-white/[0.02]"
-                    )}
-                  >
-                    <div className="flex items-center gap-3">
-                      <CreditCard className="w-5 h-5 text-[#ef4444]" />
-                      <div>
-                        <p className="text-sm font-bold text-white">Pay with Wallet Balance</p>
-                        <p className="text-xs text-[#71767b]">Available: ₦{walletBalance.toLocaleString()}</p>
-                      </div>
-                    </div>
-                    <div className={cn(
-                      "w-4 h-4 rounded-full border flex items-center justify-center shrink-0",
-                      selectedMethod === 'wallet' ? "border-[#ef4444]" : "border-[#71767b]"
-                    )}>
-                      {selectedMethod === 'wallet' && <div className="w-2.5 h-2.5 bg-[#ef4444] rounded-full" />}
-                    </div>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-[#71767b]">Your wallet balance</span>
+                  <span className="font-bold text-white">{balanceKobo === null ? '…' : fmt(balanceKobo)}</span>
+                </div>
+                {balanceKobo !== null && enough && (
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-[#71767b]">Balance after paying</span>
+                    <span className="font-bold text-white">{fmt(balanceKobo - priceKobo)}</span>
+                  </div>
+                )}
+                {error && <p className="text-xs text-red-400 bg-[#ef4444]/10 border border-[#ef4444]/30 rounded-lg px-3 py-2">{error}</p>}
+                {balanceKobo !== null && !enough ? (
+                  <button onClick={() => { onClose(); navigate('/wallet'); }}
+                    className="w-full py-3 bg-[#ef4444] rounded-full text-sm font-bold text-white hover:bg-[#dc2626]">
+                    Not enough balance — deposit {fmt(priceKobo - balanceKobo)} or more
                   </button>
-
-                  {/* Pay via Card */}
-                  <button
-                    onClick={() => setSelectedMethod('card')}
-                    className={cn(
-                      "w-full flex items-center justify-between p-3.5 rounded-xl border transition-all text-left",
-                      selectedMethod === 'card'
-                        ? "border-[#ef4444] bg-[#ef4444]/5"
-                        : "border-[#1f1f1f] bg-[#090909] hover:bg-white/[0.02]"
-                    )}
-                  >
-                    <div className="flex items-center gap-3">
-                      <Layers className="w-5 h-5 text-blue-400" />
-                      <div>
-                        <p className="text-sm font-bold text-white">Debit / Credit Card</p>
-                        <p className="text-xs text-[#71767b]">Visa, Mastercard, Verve</p>
-                      </div>
-                    </div>
-                    <div className={cn(
-                      "w-4 h-4 rounded-full border flex items-center justify-center shrink-0",
-                      selectedMethod === 'card' ? "border-[#ef4444]" : "border-[#71767b]"
-                    )}>
-                      {selectedMethod === 'card' && <div className="w-2.5 h-2.5 bg-[#ef4444] rounded-full" />}
-                    </div>
+                ) : (
+                  <button onClick={handlePay} disabled={step === 'processing' || balanceKobo === null}
+                    className="w-full py-3 bg-gradient-to-r from-[#dc2626] to-[#ef4444] rounded-full text-sm font-bold text-white disabled:opacity-50">
+                    {step === 'processing' ? 'Processing…' : `Pay ${price.split('/')[0]} from wallet`}
                   </button>
-                </div>
-
-                <button
-                  onClick={handlePay}
-                  className="w-full py-3 bg-gradient-to-r from-[#dc2626] to-[#ef4444] rounded-xl text-sm font-bold text-white hover:shadow-lg hover:shadow-red-500/30 hover:scale-[1.01] transition-all"
-                >
-                  Subscribe Now
-                </button>
-              </div>
-            )}
-
-            {step === 'processing' && (
-              <div className="p-10 flex flex-col items-center justify-center text-center space-y-4">
-                <div className="w-12 h-12 rounded-full border-4 border-[#ef4444] border-t-transparent animate-spin" />
-                <div>
-                  <p className="font-bold text-white">Processing Subscription</p>
-                  <p className="text-xs text-[#71767b] mt-1">Verifying secure transaction...</p>
-                </div>
-              </div>
-            )}
-
-            {step === 'success' && (
-              <div className="p-10 flex flex-col items-center justify-center text-center space-y-4">
-                <div className="w-16 h-16 rounded-full bg-green-500/10 border border-green-500 flex items-center justify-center text-green-500">
-                  <Check className="w-8 h-8" />
-                </div>
-                <div>
-                  <p className="font-bold text-white text-lg">Subscription Active!</p>
-                  <p className="text-xs text-[#71767b] mt-1">Welcome to {channelName}</p>
-                </div>
+                )}
               </div>
             )}
           </motion.div>
@@ -1338,11 +1287,14 @@ export function PredictionsPage() {
         const data = d.data();
         // Check if current user is member
         const memberDoc = await getDoc(doc(db, 'channels', d.id, 'members', userId));
-        const isJoined = memberDoc.exists() || data.ownerId === userId;
+        const md: any = memberDoc.exists() ? memberDoc.data() : null;
+        const stillActive = !!md && (!md.expiresAt || (md.expiresAt.toMillis ? md.expiresAt.toMillis() : 0) > Date.now());
+        const isJoined = stillActive || data.ownerId === userId;
         // Get tips for this channel
-        const tipsSnap = await getDocs(
-          firestoreQuery(collection(db, 'channels', d.id, 'tips'), orderBy('createdAt', 'desc'))
-        );
+        let tipsSnap: any = { docs: [] };
+        try {
+          tipsSnap = await getDocs(firestoreQuery(collection(db, 'channels', d.id, 'tips'), orderBy('createdAt', 'desc')));
+        } catch { /* paid channel: tips are members-only */ }
         const feed: FeedPost[] = tipsSnap.docs.map(td => {
           const tip = td.data();
           const matches = (tip.matches || []).map((m: any) => ({

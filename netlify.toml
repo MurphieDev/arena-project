@@ -7,20 +7,14 @@
 
 [functions]
   directory = "netlify/functions"
-  node_bundler = "esbuild"
+  node_bundler = "nft"
   external_node_modules = ["firebase-admin"]
 
 [functions."check-tips-scheduled"]
   schedule = "*/30 * * * *"
-  node_bundler = "nft"
-  external_node_modules = ["firebase-admin"]
 
-[functions."trigger-tip-check"]
-  node_bundler = "nft"
-  external_node_modules = ["firebase-admin"]
-
-[functions."ocr-proxy"]
-  node_bundler = "nft"
+[functions."wallet-maintenance"]
+  schedule = "@hourly"
 
 [[redirects]]
   from = "/*"
