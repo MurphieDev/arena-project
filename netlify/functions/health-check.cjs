@@ -22,6 +22,9 @@ exports.handler = async (event) => {
   const rows = [];
   const add = (name, ok, detail) => rows.push({ name, ok, detail });
 
+  const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
+  add('Server Node version', nodeMajor >= 22, `running Node ${process.versions.node}` + (nodeMajor >= 22 ? '' : ' — needs 22 or newer: set NODE_VERSION to 22 in Netlify, then redeploy'));
+
   for (const k of ['FIREBASE_PROJECT_ID', 'FIREBASE_CLIENT_EMAIL', 'FIREBASE_PRIVATE_KEY', 'PAYSTACK_SECRET_KEY', 'API_FOOTBALL_KEY', 'ADMIN_SECRET', 'OCR_SPACE_API_KEY']) {
     add(`Setting ${k}`, !!process.env[k], process.env[k] ? 'set' : 'MISSING');
   }

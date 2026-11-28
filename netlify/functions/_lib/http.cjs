@@ -21,6 +21,14 @@ function parseBody(event) {
   try { return JSON.parse((event && event.body) || '{}'); } catch { throw new HttpError(400, 'Bad request'); }
 }
 
+// Unexpected server failures: say what kind of problem it is, without leaking any secret
+function friendlyServerError(e) {
+  const m = String((e && e.message) || '');
+  if (/PAYSTACK_SECRET_KEY/.test(m)) return 'Payments are not set up on the server yet (the site owner needs to check the Netlify settings).';
+  if (/private key|credential|UNAUTHENTICATED|PERMISSION_DENIED|firebase|invalid_grant|metadata/i.test(m)) return 'The server could not reach the database (the site owner should open the health-check page).';
+  return 'Something went wrong — please try again';
+}
+
 function handle(fn) {
   return async (event) => {
     const headers = { 'Content-Type': 'application/json' };
@@ -30,7 +38,7 @@ function handle(fn) {
     } catch (e) {
       const status = e.status || 500;
       if (status >= 500) console.error('❌', e);
-      return { statusCode: status, headers, body: JSON.stringify({ error: status >= 500 && !e.status ? 'Something went wrong — please try again' : e.message }) };
+      return { statusCode: status, headers, body: JSON.stringify({ error: status >= 500 && !e.status ? friendlyServerError(e) : e.message }) };
     }
   };
 }
