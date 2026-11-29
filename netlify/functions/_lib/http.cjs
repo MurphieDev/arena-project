@@ -12,7 +12,8 @@ async function authUid(event, ctx) {
   try {
     const decoded = await ctx.verifyIdToken(m[1]);
     return decoded.uid;
-  } catch {
+  } catch (e) {
+    if (e && e.config) throw e;   // a setup problem is a server error, not "please sign in again"
     throw new HttpError(401, 'Your session expired — sign in again');
   }
 }

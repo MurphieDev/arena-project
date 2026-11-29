@@ -2,7 +2,7 @@
 // Open  https://<your-site>/.netlify/functions/health-check?secret=<ADMIN_SECRET>  to see what works.
 // It never prints any secret value.
 const https = require('https');
-const { getCtx } = require('./_lib/ctx.cjs');
+const { getCtx, lookupToken, webKey } = require('./_lib/ctx.cjs');
 const ps = require('./_lib/paystack.cjs');
 
 function footballStatus() {
@@ -27,6 +27,16 @@ exports.handler = async (event) => {
 
   for (const k of ['FIREBASE_PROJECT_ID', 'FIREBASE_CLIENT_EMAIL', 'FIREBASE_PRIVATE_KEY', 'PAYSTACK_SECRET_KEY', 'API_FOOTBALL_KEY', 'ADMIN_SECRET', 'OCR_SPACE_API_KEY']) {
     add(`Setting ${k}`, !!process.env[k], process.env[k] ? 'set' : 'MISSING');
+  }
+  const wk = webKey();
+  add('Setting Firebase web key (FIREBASE_TOKEN)', !!wk, wk ? 'set' : 'MISSING');
+  if (wk) {
+    try {
+      const r = await lookupToken('health-check-not-a-real-token', wk);
+      const msg = (r.json && r.json.error && r.json.error.message) || '';
+      const ok = r.status === 400 && /INVALID_ID_TOKEN|MISSING_ID_TOKEN|TOKEN_EXPIRED|CREDENTIAL_TOO_OLD/.test(msg);
+      add('Login checking (Google accepts your web key)', ok, ok ? 'working' : `unexpected answer: HTTP ${r.status} ${String(msg).slice(0, 80)}`);
+    } catch (e) { add('Login checking (Google accepts your web key)', false, e.message); }
   }
   const pk = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/^"|"$/g, '');
   add('Firebase private key format', /BEGIN PRIVATE KEY/.test(pk), /BEGIN PRIVATE KEY/.test(pk) ? 'looks right' : 'does not look like a private key');
