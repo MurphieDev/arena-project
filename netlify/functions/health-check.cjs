@@ -4,6 +4,61 @@
 const https = require('https');
 const { getCtx, lookupToken, webKey } = require('./_lib/ctx.cjs');
 const ps = require('./_lib/paystack.cjs');
+const crypto = require('crypto');
+
+const b64url = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+function httpJson({ hostname, path, method = 'GET', headers = {}, body }) {
+  return new Promise((resolve, reject) => {
+    const r = https.request({ hostname, path, method, headers: Object.assign({}, headers, body ? { 'Content-Length': Buffer.byteLength(body) } : {}) }, (res) => {
+      let d = '';
+      res.on('data', (c) => (d += c));
+      res.on('end', () => { let json = {}; try { json = JSON.parse(d); } catch { /* not json */ } resolve({ status: res.statusCode, json }); });
+    });
+    r.on('error', reject);
+    r.setTimeout(10000, () => r.destroy(new Error('timed out')));
+    if (body) r.write(body);
+    r.end();
+  });
+}
+
+// Asks Google, step by step, why a service account might be refused. Prints reasons, never the key itself.
+async function serviceAccountCheck(add) {
+  const email = process.env.FIREBASE_CLIENT_EMAIL || '';
+  const pid = process.env.FIREBASE_PROJECT_ID || '';
+  const pem = (process.env.FIREBASE_PRIVATE_KEY || '').replace(/^"|"$/g, '').replace(/\\n/g, '\n');
+
+  const emailProject = (email.match(/@([^.]+)\.iam\.gserviceaccount\.com$/) || [])[1] || '';
+  add('Service-account email matches your project', !!emailProject && emailProject === pid,
+    emailProject ? `email is for project "${emailProject}", FIREBASE_PROJECT_ID is "${pid}"` : 'FIREBASE_CLIENT_EMAIL does not look like a service-account email');
+
+  let keyObj;
+  try {
+    keyObj = crypto.createPrivateKey(pem);
+    add('Private key text is readable', true, `${keyObj.asymmetricKeyType} key, ${pem.split('\n').filter(Boolean).length} lines`);
+  } catch (e) { add('Private key text is readable', false, 'the pasted key is damaged: ' + String(e.message).slice(0, 90)); return; }
+
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' })) + '.' + b64url(JSON.stringify({
+    iss: email, scope: 'https://www.googleapis.com/auth/datastore', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600,
+  }));
+  const jwt = unsigned + '.' + b64url(crypto.createSign('RSA-SHA256').update(unsigned).sign(keyObj));
+  const form = `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${jwt}`;
+
+  let tok;
+  try { tok = await httpJson({ hostname: 'oauth2.googleapis.com', path: '/token', method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form }); }
+  catch (e) { add('Google accepts the service-account key', false, e.message); return; }
+  if (!tok.json.access_token) {
+    add('Google accepts the service-account key', false, `${tok.json.error || 'HTTP ' + tok.status}: ${tok.json.error_description || ''}`.slice(0, 170));
+    return;
+  }
+  add('Google accepts the service-account key', true, 'access token issued');
+
+  try {
+    const f = await httpJson({ hostname: 'firestore.googleapis.com', path: `/v1/projects/${encodeURIComponent(pid)}/databases/(default)/documents/channels?pageSize=1`, headers: { Authorization: 'Bearer ' + tok.json.access_token } });
+    add('Firestore answers that key', f.status === 200, f.status === 200 ? 'yes' : `HTTP ${f.status}: ${((f.json.error && f.json.error.message) || '').slice(0, 110)}`);
+  } catch (e) { add('Firestore answers that key', false, e.message); }
+}
 
 function footballStatus() {
   return new Promise((resolve, reject) => {
@@ -43,6 +98,8 @@ exports.handler = async (event) => {
   const sk = process.env.PAYSTACK_SECRET_KEY || '';
   add('Paystack mode', sk.startsWith('sk_test_') || sk.startsWith('sk_live_'),
     sk.startsWith('sk_live_') ? 'LIVE — real money moves' : sk.startsWith('sk_test_') ? 'TEST — no real money' : 'key does not look like a Paystack secret key');
+
+  try { await serviceAccountCheck(add); } catch (e) { add('Service-account checks', false, e.message); }
 
   try {
     const { db } = getCtx();
