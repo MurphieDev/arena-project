@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { footballFetch } from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Zap, Clock, Calendar, Trophy, ChevronRight, Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -21,8 +22,6 @@ interface Match {
 }
 
 // ── API-Football helper ─────────────────────────────────────────
-const API_KEY = '16940a5340166f6cb3d9b9a36d9460b2';
-const API_BASE = 'https://v3.football.api-sports.io';
 
 function getLeagueEmoji(country: string): string {
   const map: Record<string, string> = {
@@ -41,14 +40,12 @@ async function fetchMatches(type: 'live' | 'today' | 'upcoming' | 'result'): Pro
     const twoDaysAgo = new Date(Date.now() - 172800000).toISOString().split('T')[0];
 
     let endpoint = '';
-    if (type === 'live') endpoint = `${API_BASE}/fixtures?live=all`;
-    else if (type === 'today') endpoint = `${API_BASE}/fixtures?date=${today}&status=NS`;
-    else if (type === 'upcoming') endpoint = `${API_BASE}/fixtures?date=${tomorrow}&status=NS`;
-    else endpoint = `${API_BASE}/fixtures?from=${twoDaysAgo}&to=${yesterday}&status=FT`;
+    if (type === 'live') endpoint = `/fixtures?live=all`;
+    else if (type === 'today') endpoint = `/fixtures?date=${today}&status=NS`;
+    else if (type === 'upcoming') endpoint = `/fixtures?date=${tomorrow}&status=NS`;
+    else endpoint = `/fixtures?from=${twoDaysAgo}&to=${yesterday}&status=FT`;
 
-    const res = await fetch(endpoint, {
-      headers: { 'x-apisports-key': API_KEY },
-    });
+    const res = await footballFetch(endpoint);
     const data = await res.json();
     const fixtures = data.response || [];
 

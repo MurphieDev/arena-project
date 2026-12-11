@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Send, Upload, Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { callFn } from '../../lib/api';
+import { callFn, footballFetch } from '../../lib/api';
 import { BETTING_PLATFORMS, detectPlatform } from '../../config/bettingPlatforms';
 import { PlatformLogo } from '../PlatformLogo';
 
@@ -127,10 +127,7 @@ export function BettingSlipModal({ isOpen, onClose, onSubmit }: BettingSlipModal
           if (!m.home || !m.away) return m;
           try {
             for (const date of [today, tomorrow, yesterday]) {
-              const r = await fetch(
-                `https://v3.football.api-sports.io/fixtures?date=${date}`,
-                { headers: { 'x-apisports-key': '16940a5340166f6cb3d9b9a36d9460b2' } }
-              );
+              const r = await footballFetch(`/fixtures?date=${date}`);
               const d = await r.json();
               const fixture = (d.response || []).find((f: any) => {
                 const fh = (f.teams?.home?.name || '').toLowerCase();

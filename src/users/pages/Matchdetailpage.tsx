@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { footballFetch } from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, Send, Zap, MessageCircle,
@@ -78,14 +79,13 @@ export function MatchDetailPage({ onBack, matchId }: MatchDetailPageProps & { ma
   // Load real match data from API-Football
   useEffect(() => {
     if (!matchId) return;
-    const API_KEY = '16940a5340166f6cb3d9b9a36d9460b2';
 
     const fetchMatchData = async () => {
       try {
         const [fixtureRes, eventsRes, statsRes] = await Promise.all([
-          fetch(`https://v3.football.api-sports.io/fixtures?id=${matchId}`, { headers: { 'x-apisports-key': API_KEY } }),
-          fetch(`https://v3.football.api-sports.io/fixtures/events?fixture=${matchId}`, { headers: { 'x-apisports-key': API_KEY } }),
-          fetch(`https://v3.football.api-sports.io/fixtures/statistics?fixture=${matchId}`, { headers: { 'x-apisports-key': API_KEY } }),
+          footballFetch(`/fixtures?id=${matchId}`),
+          footballFetch(`/fixtures/events?fixture=${matchId}`),
+          footballFetch(`/fixtures/statistics?fixture=${matchId}`),
         ]);
 
         const [fixtureData, eventsData, statsData] = await Promise.all([

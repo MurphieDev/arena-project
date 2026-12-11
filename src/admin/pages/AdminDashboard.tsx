@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SupportQueue } from './SupportQueue';
 import { useNavigate } from 'react-router-dom';
 import { DashboardCard, StatCard, QuickActionButton } from '../../dashboard/shared/DashboardComponents';
 import { Percent, Users, Shield, AlertTriangle, TrendingUp, Wallet, CheckCircle } from 'lucide-react';
@@ -192,6 +193,8 @@ const AdminDashboard: React.FC = () => {
           ))}
         </div>
       </DashboardCard>
+
+      <SupportQueue />
     </div>
   );
 };

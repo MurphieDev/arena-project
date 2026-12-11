@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { footballFetch } from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Trash2, Send, Search, Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -37,7 +38,6 @@ export interface PredictionData {
 }
 
 const PREDICTIONS = ['1', 'X', '2', '1X', 'X2', '12', 'GG', 'NG', 'Over 1.5', 'Over 2.5', 'Over 3.5', 'Under 1.5', 'Under 2.5', 'Under 3.5'];
-const API_KEY = '16940a5340166f6cb3d9b9a36d9460b2';
 
 export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredictionModalProps) {
   const [games, setGames] = useState<SelectedGame[]>([]);
@@ -62,12 +62,8 @@ export function CreatePredictionModal({ isOpen, onClose, onSubmit }: CreatePredi
     const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
 
     Promise.all([
-      fetch(`https://v3.football.api-sports.io/fixtures?date=${today}&status=NS`, {
-        headers: { 'x-apisports-key': API_KEY }
-      }).then(r => r.json()).catch(() => ({ response: [] })),
-      fetch(`https://v3.football.api-sports.io/fixtures?date=${tomorrow}&status=NS`, {
-        headers: { 'x-apisports-key': API_KEY }
-      }).then(r => r.json()).catch(() => ({ response: [] })),
+      footballFetch(`/fixtures?date=${today}&status=NS`).then(r => r.json()).catch(() => ({ response: [] })),
+      footballFetch(`/fixtures?date=${tomorrow}&status=NS`).then(r => r.json()).catch(() => ({ response: [] })),
     ]).then(([todayData, tomorrowData]) => {
       const fixtures = [...(todayData.response || []), ...(tomorrowData.response || [])];
       setAvailableGames(fixtures.map((f: any) => ({

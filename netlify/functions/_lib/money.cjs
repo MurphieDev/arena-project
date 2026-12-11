@@ -49,6 +49,59 @@ async function creditDeposit(ctx, { uid, reference, amountKobo, source }) {
   });
 }
 
+// ───────────── "Payment not showing?" reports ─────────────
+// Re-checks the payment with Paystack. A real payment that was never credited is credited right away
+// (safe: each payment can only ever be credited once). Anything else becomes a support ticket for the admins.
+async function reportIssue(ctx, ps, { uid, reference, message, type }) {
+  const { db, FieldValue } = ctx;
+  const text = String(message || '').trim().slice(0, 1000);
+  const ref = typeof reference === 'string' ? reference.trim().slice(0, 100) : '';
+  if (!ref && !text) throw new HttpError(400, 'Paste your payment reference or tell us what went wrong');
+
+  const mine = await db.collection('supportTickets').where('uid', '==', uid).get();
+  const recent = mine.docs.filter((d) => { const c = d.data().createdAt; return c && c.toMillis && Date.now() - c.toMillis() < 86400000; }).length;
+  if (recent >= 5) throw new HttpError(429, "You've already sent several reports today. We're looking into them.");
+
+  let paystackStatus = '';
+  let amountKobo = null;
+  if (ref) {
+    let r = null;
+    try { r = await ps.verifyTransaction(ref); } catch { r = null; }
+    if (r && r.ok && r.json.data) {
+      const d = r.json.data;
+      paystackStatus = d.status || '';
+      amountKobo = d.amount != null ? creditableKobo(d) : null;
+      const owner = depositOwner(d);
+      if (owner && owner !== uid) throw new HttpError(403, 'That payment belongs to another account');
+      if (d.status === 'success' && d.currency === 'NGN' && owner === uid) {
+        const res = await creditDeposit(ctx, { uid, reference: d.reference, amountKobo: creditableKobo(d), source: 'report' });
+        return { result: res.credited ? 'credited' : 'already_credited', balanceKobo: res.balanceKobo };
+      }
+    } else {
+      paystackStatus = r && r.http === 404 ? 'not_found' : 'unknown';
+    }
+  }
+
+  const userDoc = await db.collection('users').doc(uid).get();
+  const u = userDoc.exists ? userDoc.data() : {};
+  const ticket = db.collection('supportTickets').doc();
+  const ts = FieldValue.serverTimestamp();
+  const kind = ['deposit', 'withdrawal', 'subscription', 'other'].includes(type) ? type : (ref ? 'deposit' : 'other');
+  await ticket.set({
+    uid, userName: u.displayName || u.name || '', email: u.email || '', type: kind,
+    reference: ref, message: text, paystackStatus, amountKobo, status: 'open', createdAt: ts,
+  });
+  const admins = await db.collection('users').where('role', '==', 'admin').get();
+  for (const a of admins.docs.slice(0, 10)) {
+    await db.collection('notifications').add({
+      userId: a.id, type: 'support', title: '🛟 New support request',
+      message: `${u.displayName || 'A user'}: ${kind}${ref ? ' · ' + ref : ''}${paystackStatus ? ' · Paystack: ' + paystackStatus : ''}`,
+      read: false, createdAt: ts,
+    });
+  }
+  return { result: 'reported', ticketId: ticket.id, paystackStatus };
+}
+
 // ───────────── Paid channel subscriptions ─────────────
 async function subscribe(ctx, { uid, channelId }) {
   const { db, FieldValue, Timestamp } = ctx;
@@ -283,6 +336,6 @@ async function handlePaystackEvent(ctx, evt) {
 }
 
 module.exports = {
-  depositOwner, creditableKobo, creditDeposit, subscribe, savePayout, requestWithdrawal, closeWithdrawal,
+  depositOwner, creditableKobo, creditDeposit, reportIssue, subscribe, savePayout, requestWithdrawal, closeWithdrawal,
   reconcileWithdrawals, expireSubscriptions, handlePaystackEvent,
 };

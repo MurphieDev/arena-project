@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { footballFetch } from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, Trophy, Users, BarChart2, Calendar, ChevronRight, Zap } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -61,13 +62,12 @@ interface TeamDetailPageProps {
   onBack: () => void;
 }
 
-const API_KEY = '71b6bd51ec2a77eee7d4a472b85436f0';
 
 async function fetchTeamData(teamId: number) {
   try {
     const [teamRes, fixturesRes] = await Promise.all([
-      fetch(`https://v3.football.api-sports.io/teams?id=${teamId}`, { headers: { 'x-apisports-key': API_KEY } }),
-      fetch(`https://v3.football.api-sports.io/fixtures?team=${teamId}&season=2025&last=5`, { headers: { 'x-apisports-key': API_KEY } }),
+      footballFetch(`/teams?id=${teamId}`),
+      footballFetch(`/fixtures?team=${teamId}&season=2025&last=5`),
     ]);
     const [teamData, fixtureData] = await Promise.all([teamRes.json(), fixturesRes.json()]);
     return {

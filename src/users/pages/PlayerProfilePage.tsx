@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { footballFetch } from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft, BarChart2, TrendingUp,
@@ -64,13 +65,12 @@ interface PlayerProfilePageProps {
   onBack: () => void;
 }
 
-const API_KEY = '71b6bd51ec2a77eee7d4a472b85436f0';
 
 async function fetchPlayerData(playerId: number) {
   try {
     const [playerRes, statsRes] = await Promise.all([
-      fetch(`https://v3.football.api-sports.io/players?id=${playerId}&season=2025`, { headers: { 'x-apisports-key': API_KEY } }),
-      fetch(`https://v3.football.api-sports.io/players?id=${playerId}&season=2025`, { headers: { 'x-apisports-key': API_KEY } }),
+      footballFetch(`/players?id=${playerId}&season=2025`),
+      footballFetch(`/players?id=${playerId}&season=2025`),
     ]);
     const playerData = await playerRes.json();
     return playerData.response?.[0] || null;

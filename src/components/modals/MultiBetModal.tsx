@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { footballFetch } from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Send, Trash2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -9,7 +10,6 @@ interface MultiBetModalProps {
   onSubmit: (data: any) => void;
 }
 
-const API_KEY = '16940a5340166f6cb3d9b9a36d9460b2';
 
 export function MultiBetModal({ isOpen, onClose, onSubmit }: MultiBetModalProps) {
   const [games, setGames] = useState<any[]>([]);
@@ -25,8 +25,8 @@ export function MultiBetModal({ isOpen, onClose, onSubmit }: MultiBetModalProps)
     const today = new Date().toISOString().split('T')[0];
     const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
     Promise.all([
-      fetch(`https://v3.football.api-sports.io/fixtures?date=${today}&status=NS`, { headers: { 'x-apisports-key': API_KEY } }).then(r => r.json()).catch(() => ({ response: [] })),
-      fetch(`https://v3.football.api-sports.io/fixtures?date=${tomorrow}&status=NS`, { headers: { 'x-apisports-key': API_KEY } }).then(r => r.json()).catch(() => ({ response: [] })),
+      footballFetch(`/fixtures?date=${today}&status=NS`).then(r => r.json()).catch(() => ({ response: [] })),
+      footballFetch(`/fixtures?date=${tomorrow}&status=NS`).then(r => r.json()).catch(() => ({ response: [] })),
     ]).then(([t, tm]) => {
       const fixtures = [...(t.response || []), ...(tm.response || [])];
       setAvailableGames(fixtures.map((f: any) => ({

@@ -36,6 +36,85 @@ function loadPaystack(): Promise<void> {
   });
 }
 
+// "Payment not showing?" — re-checks with Paystack; a real payment is credited at once, anything else goes to the support team.
+function SupportCard({ userId }: { userId: string }) {
+  const [open, setOpen] = useState(false);
+  const [reference, setReference] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [tickets, setTickets] = useState<any[]>([]);
+  const supportEmail: string = (import.meta as any).env?.VITE_SUPPORT_EMAIL || '';
+
+  useEffect(() => {
+    try { const last = localStorage.getItem('arena:lastDepositRef'); if (last) setReference(last); } catch { /* private mode */ }
+  }, [open]);
+
+  useEffect(() => {
+    if (!userId) return;
+    const q = firestoreQuery(collection(db, 'supportTickets'), where('uid', '==', userId));
+    const unsub = onSnapshot(q, (snap) => {
+      setTickets(snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .sort((a: any, b: any) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0)).slice(0, 5));
+    }, () => {});
+    return () => unsub();
+  }, [userId]);
+
+  const send = async () => {
+    setBusy(true); setResult(null);
+    try {
+      const r = await callFn<{ result: string; balanceKobo?: number; ticketId?: string }>('payment-report', { reference: reference.trim(), message: message.trim() });
+      if (r.result === 'credited') setResult({ ok: true, text: `Found it. The payment is now in your wallet (balance ${naira(r.balanceKobo || 0)}).` });
+      else if (r.result === 'already_credited') setResult({ ok: true, text: 'That payment is already in your wallet. Check your History tab.' });
+      else setResult({ ok: true, text: "Thanks. We've sent this to our team and will look into it. You can follow it below." });
+      if (r.result === 'reported') setMessage('');
+    } catch (e: any) { setResult({ ok: false, text: e.message }); }
+    finally { setBusy(false); }
+  };
+
+  const mailto = supportEmail
+    ? `mailto:${supportEmail}?subject=${encodeURIComponent('Arena payment help')}&body=${encodeURIComponent(`Payment reference: ${reference}\n\nWhat happened:\n`)}`
+    : '';
+
+  return (
+    <div className="mx-4 my-6 rounded-2xl border border-[#1f1f1f] bg-[#0d0d0d]">
+      <button onClick={() => setOpen((o) => !o)} className="w-full flex items-center justify-between px-4 py-3 text-left">
+        <span className="text-sm font-bold text-white">Payment not showing? Get help</span>
+        <span className="text-xs text-[#71767b]">{open ? 'Hide' : 'Open'}</span>
+      </button>
+      {open && (
+        <div className="px-4 pb-4 space-y-3">
+          <p className="text-xs text-[#71767b] leading-relaxed">If you paid but your wallet did not update, press the button. We check with Paystack. A real payment is added straight away; anything else is sent to our team.</p>
+          <input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Payment reference (from your Paystack receipt)"
+            className="w-full bg-[#111] border border-[#1f1f1f] focus:border-[#ef4444]/50 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-[#71767b] outline-none" />
+          <textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={3} placeholder="Anything else we should know? (optional)"
+            className="w-full bg-[#111] border border-[#1f1f1f] focus:border-[#ef4444]/50 rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-[#71767b] outline-none resize-none" />
+          <button onClick={send} disabled={busy || (!reference.trim() && !message.trim())}
+            className="w-full py-2.5 bg-[#ef4444] rounded-full text-sm font-bold text-white hover:bg-[#dc2626] disabled:opacity-40 flex items-center justify-center gap-2">
+            {busy ? <><Loader2 className="w-4 h-4 animate-spin" />Checking…</> : 'Check my payment'}
+          </button>
+          {result && <p className={cn('text-xs rounded-lg px-3 py-2 border', result.ok ? 'text-green-300 bg-green-500/10 border-green-500/30' : 'text-red-300 bg-[#ef4444]/10 border-[#ef4444]/30')}>{result.text}</p>}
+          {mailto && <a href={mailto} className="block text-center text-xs font-bold text-[#ef4444]">Or email our support team</a>}
+          {tickets.length > 0 && (
+            <div className="pt-2 border-t border-[#1f1f1f] space-y-2">
+              <p className="text-[10px] uppercase font-black tracking-wider text-[#71767b]">Your reports</p>
+              {tickets.map((t) => (
+                <div key={t.id} className="text-xs rounded-lg bg-[#111] border border-[#1f1f1f] px-3 py-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-white font-semibold truncate">{t.reference || t.type}</span>
+                    <span className={cn('font-bold shrink-0 ml-2', t.status === 'resolved' ? 'text-green-400' : 'text-yellow-400')}>{t.status === 'resolved' ? 'Resolved' : 'Open'}</span>
+                  </div>
+                  {t.adminNote && <p className="text-[#a0a4a8] mt-1">{t.adminNote}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface WalletPageProps { userRole: UserRole; }
 
 export function WalletPage({ userRole }: WalletPageProps) {
@@ -112,12 +191,14 @@ export function WalletPage({ userRole }: WalletPageProps) {
     setNotice(null); setBusy(true);
     try {
       await loadPaystack();
+      const reference = `ARENA_${userId}_${Date.now()}`;
+      try { localStorage.setItem('arena:lastDepositRef', reference); } catch { /* private mode */ }
       const handler = (window as any).PaystackPop.setup({
         key: PAYSTACK_KEY,
         email: userEmail,
         amount: n * 100,
         currency: 'NGN',
-        ref: `ARENA_${userId}_${Date.now()}`,
+        ref: reference,
         channels: methods.find((m) => m.id === method)?.channels,
         metadata: { userId, custom_fields: [{ display_name: 'Arena account', variable_name: 'userId', value: userId }] },
         callback: function (response: any) { void confirmDeposit(response.reference); },
@@ -292,6 +373,8 @@ export function WalletPage({ userRole }: WalletPageProps) {
           )}
         </motion.div>
       </AnimatePresence>
+
+      <SupportCard userId={userId} />
     </div>
   );
 }
