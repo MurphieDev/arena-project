@@ -144,7 +144,11 @@ export function WalletPage({ userRole }: WalletPageProps) {
       setBalanceKobo(d.balanceKobo || 0);
       setEarningsKobo(d.earningsKobo || 0);
       setPayout(d.payout || null);
-    }, () => { /* no wallet yet */ });
+    }, (err: any) => {
+      // A brand-new user simply has no wallet yet; anything else is a real problem and must not look like "₦0"
+      console.error('Could not read wallet:', err);
+      setNotice({ ok: false, text: `We could not load your balance (${err?.code || 'error'}). Your money is safe. Use "Payment not showing? Get help" below and tell us.` });
+    });
     getDoc(doc(db, 'platform', 'pricing')).then((s) => {
       if (s.exists()) {
         const d: any = s.data();

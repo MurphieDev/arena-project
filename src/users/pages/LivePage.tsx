@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { footballFetch } from '../../lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Zap, Clock, Calendar, Trophy, ChevronRight, Loader2 } from 'lucide-react';
+import { Zap, Clock, Calendar, Trophy, ChevronRight, Loader2, Search, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { MatchDetailPage } from './Matchdetailpage';
 
@@ -19,6 +19,7 @@ interface Match {
   minute?: string;
   date?: string;
   stadium?: string;
+  country?: string;
 }
 
 // ── API-Football helper ─────────────────────────────────────────
@@ -32,7 +33,20 @@ function getLeagueEmoji(country: string): string {
   return map[country] || '⚽';
 }
 
-async function fetchMatches(type: 'live' | 'today' | 'upcoming' | 'result'): Promise<Match[]> {
+// ── Search helpers ──
+// Ignores capitals, accents and punctuation; every word typed must appear somewhere in the match.
+const fold = (v: string) => (v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+function searchMatches(list: Match[], query: string): Match[] {
+  const words = fold(query).split(' ').filter(Boolean);
+  if (!words.length) return [];
+  return list.filter((m) => {
+    const hay = fold(`${m.home} ${m.away} ${m.league} ${m.country || ''}`);
+    return words.every((w) => hay.includes(w));
+  });
+}
+const STATUS_LABEL = { live: 'LIVE', today: 'TODAY', upcoming: 'UPCOMING', result: 'FINISHED' } as const;
+
+async function fetchMatches(type: 'live' | 'today' | 'upcoming' | 'result', limit = 30): Promise<Match[]> {
   try {
     const today = new Date().toISOString().split('T')[0];
     const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
@@ -49,7 +63,7 @@ async function fetchMatches(type: 'live' | 'today' | 'upcoming' | 'result'): Pro
     const data = await res.json();
     const fixtures = data.response || [];
 
-    return fixtures.slice(0, 30).map((f: any) => {
+    return fixtures.slice(0, limit).map((f: any) => {
       const status = f.fixture.status.short;
       const isLive = ['1H', 'HT', '2H', 'ET', 'P', 'BT'].includes(status);
       const isFT = ['FT', 'AET', 'PEN'].includes(status);
@@ -73,6 +87,7 @@ async function fetchMatches(type: 'live' | 'today' | 'upcoming' | 'result'): Pro
         awayScore: f.goals.away ?? undefined,
         time: isLive ? `${f.fixture.status.elapsed}'` : isFT ? 'FT' : timeStr,
         league: f.league.name,
+        country: f.league.country || '',
         leagueEmoji: getLeagueEmoji(f.league.country),
         status: matchStatus,
         minute: isLive ? `${f.fixture.status.elapsed}'` : undefined,
@@ -168,6 +183,34 @@ export function LivePage() {
   const [loading, setLoading] = useState(true);
   const [liveCount, setLiveCount] = useState(0);
   const [todayCount, setTodayCount] = useState(0);
+  const [query, setQuery] = useState('');
+  const [pool, setPool] = useState<Match[] | null>(null);
+  const [poolLoading, setPoolLoading] = useState(false);
+  const searching = query.trim().length >= 2;
+
+  // While someone is searching, every list is loaded so the search covers all tabs (the server shares these, so it is cheap)
+  useEffect(() => {
+    if (!searching) return;
+    let cancelled = false;
+    const load = () => {
+      if (document.hidden && pool) return;
+      setPoolLoading(true);
+      Promise.all((['live', 'today', 'upcoming', 'result'] as const).map((t) => fetchMatches(t, 300).catch(() => [] as Match[])))
+        .then((lists) => {
+          if (cancelled) return;
+          const seen = new Set<string>();
+          const all: Match[] = [];
+          lists.forEach((l) => l.forEach((m) => { if (!seen.has(m.id)) { seen.add(m.id); all.push(m); } }));   // live is first, so a live match keeps its live label
+          setPool(all);
+        })
+        .finally(() => { if (!cancelled) setPoolLoading(false); });
+    };
+    load();
+    const id = setInterval(load, 60000);
+    return () => { cancelled = true; clearInterval(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searching]);
+  const found = searching && pool ? searchMatches(pool, query) : [];
 
   // Fetch matches when tab changes
   useEffect(() => {
@@ -189,6 +232,7 @@ export function LivePage() {
   useEffect(() => {
     if (activeTab !== 'live') return;
     const interval = setInterval(() => {
+      if (document.hidden) return;   // nobody is looking: save the API call
       fetchMatches('live').then(data => {
         setMatches(data);
         setLiveCount(data.length);
@@ -213,6 +257,16 @@ export function LivePage() {
       <div className="sticky top-0 z-20 bg-black/90 backdrop-blur-md border-b border-[#1f1f1f]">
         <div className="px-4 py-3">
           <h1 className="text-lg font-black text-white mb-3">Matches</h1>
+          <div className="relative mb-3">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#71767b]" />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search team, league or country…"
+              className="w-full bg-[#111] border border-[#1f1f1f] focus:border-[#ef4444]/50 rounded-full pl-9 pr-9 py-2 text-sm text-white placeholder:text-[#71767b] outline-none" />
+            {query && (
+              <button onClick={() => setQuery('')} aria-label="Clear search" className="absolute right-3 top-1/2 -translate-y-1/2 text-[#71767b] hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
           <div className="flex items-center gap-1.5">
             {tabs.map(tab => {
               const Icon = tab.icon;
@@ -237,6 +291,33 @@ export function LivePage() {
         </div>
       </div>
 
+      {searching ? (
+        <div>
+          <div className="px-4 py-2 border-b border-[#1f1f1f]">
+            <p className="text-xs text-[#71767b]">
+              {poolLoading && !pool ? 'Searching all matches…' : `${found.length} match${found.length === 1 ? '' : 'es'} for “${query.trim()}”`}
+            </p>
+          </div>
+          {poolLoading && !pool ? (
+            <div className="flex justify-center py-20"><Loader2 className="w-6 h-6 text-[#ef4444] animate-spin" /></div>
+          ) : found.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-center px-8">
+              <p className="text-4xl mb-3">🔎</p>
+              <p className="font-bold text-white mb-1">No matches found</p>
+              <p className="text-sm text-[#71767b]">Try a team name, league or country, for example “Arsenal” or “Nigeria”.</p>
+            </div>
+          ) : (
+            found.map((match) => (
+              <div key={match.id}>
+                <div className="px-4 pt-3">
+                  <span className={cn('text-[9px] font-black tracking-wider px-1.5 py-0.5 rounded', match.status === 'live' ? 'bg-[#ef4444]/20 text-[#ef4444]' : 'bg-white/5 text-[#a0a4a8]')}>{STATUS_LABEL[match.status]}</span>
+                </div>
+                <MatchCard match={match} onClick={() => setSelectedMatchId(match.id)} />
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
       <AnimatePresence mode="wait">
         <motion.div key={activeTab} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
           {activeTab === 'live' && !loading && (
@@ -265,6 +346,7 @@ export function LivePage() {
           )}
         </motion.div>
       </AnimatePresence>
+      )}
     </div>
   );
 }
