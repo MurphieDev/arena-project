@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, Mail } from 'lucide-react';
+import { Bell, Mail, Shield } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useUnreadCounts } from '../hooks/useUnreadCounts';
+import { useAuth } from '../auth/hooks/AuthContext';
 
 interface HeaderProps {
   title?: string;
@@ -14,6 +15,8 @@ export function Header({
 }: HeaderProps) {
   const navigate = useNavigate();
   const { unreadMessages, unreadNotifications } = useUnreadCounts();
+  const { user } = useAuth();
+  const isAdmin = (user as any)?.role === 'admin';
   const badge = (n: number) => (n > 9 ? '9+' : String(n));
   const [scrolled, setScrolled] = useState(false);
 
@@ -54,6 +57,15 @@ export function Header({
 
         {/* Right — bells */}
         <div className="flex items-center gap-1">
+          {isAdmin && (
+            <button
+              onClick={() => navigate('/admin')}
+              aria-label="Admin dashboard"
+              className="p-2 rounded-full hover:bg-white/10 transition-colors text-[#ef4444] min-h-touch min-w-touch flex items-center justify-center"
+            >
+              <Shield className="w-5 h-5" />
+            </button>
+          )}
           <button
             onClick={() => navigate('/messages')}
             aria-label={unreadMessages > 0 ? `Messages (${unreadMessages} unread)` : 'Messages'}

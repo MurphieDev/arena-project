@@ -29,6 +29,8 @@ function creditableKobo(d) {
   return Number.isFinite(requested) && requested > 0 ? Math.min(requested, paid) : paid;
 }
 
+const DEFAULT_MAX_DEPOSIT_NGN = 50000;   // change with platform/pricing.maxDepositNgn
+
 async function creditDeposit(ctx, { uid, reference, amountKobo, source }) {
   const { db, FieldValue } = ctx;
   if (!uid || !reference || !(amountKobo > 0)) throw new HttpError(400, 'Invalid deposit');
@@ -36,14 +38,30 @@ async function creditDeposit(ctx, { uid, reference, amountKobo, source }) {
   return db.runTransaction(async (tx) => {
     const payRef = db.collection('payments').doc(id);
     const walletRef = db.collection('wallets').doc(uid);
-    const [pay, wallet] = await Promise.all([tx.get(payRef), tx.get(walletRef)]);
+    const [pay, wallet, pricing, user] = await Promise.all([
+      tx.get(payRef), tx.get(walletRef), tx.get(db.collection('platform').doc('pricing')), tx.get(db.collection('users').doc(uid)),
+    ]);
     const before = wallet.exists ? (wallet.data().balanceKobo || 0) : 0;
-    if (pay.exists) return { credited: false, balanceKobo: before };   // already applied
-    tx.set(payRef, { uid, amountKobo, source, status: 'credited', createdAt: FieldValue.serverTimestamp() });
-    tx.set(walletRef, { balanceKobo: FieldValue.increment(amountKobo), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    if (pay.exists) return { credited: false, held: pay.data().status === 'held', balanceKobo: before };   // already handled
+    const ts = FieldValue.serverTimestamp();
+
+    // A payment above the deposit limit is NOT credited. It is recorded and sent to the admins, who refund it in Paystack.
+    const capNgn = pricing.exists && pricing.data().maxDepositNgn != null ? Number(pricing.data().maxDepositNgn) : DEFAULT_MAX_DEPOSIT_NGN;
+    if (capNgn > 0 && amountKobo > Math.round(capNgn * 100)) {
+      const u = user.exists ? user.data() : {};
+      tx.set(payRef, { uid, amountKobo, source, status: 'held', reason: 'over_deposit_limit', createdAt: ts });
+      tx.set(db.collection('supportTickets').doc('held_' + id), {
+        uid, userName: u.displayName || u.name || '', email: u.email || '', type: 'deposit', reference, paystackStatus: 'success', amountKobo, status: 'open',
+        message: `Deposit of ₦${(amountKobo / 100).toLocaleString()} is above the limit of ₦${capNgn.toLocaleString()} and was NOT credited. Refund it in the Paystack dashboard.`,
+        createdAt: ts,
+      });
+      return { credited: false, held: true, balanceKobo: before };
+    }
+
+    tx.set(payRef, { uid, amountKobo, source, status: 'credited', createdAt: ts });
+    tx.set(walletRef, { balanceKobo: FieldValue.increment(amountKobo), updatedAt: ts }, { merge: true });
     tx.set(db.collection('transactions').doc('dep_' + id), {
-      userId: uid, type: 'credit', desc: 'Deposit', amount: amountKobo / 100, status: 'success',
-      reference, createdAt: FieldValue.serverTimestamp(),
+      userId: uid, type: 'credit', desc: 'Deposit', amount: amountKobo / 100, status: 'success', reference, createdAt: ts,
     });
     return { credited: true, balanceKobo: before + amountKobo };
   });
@@ -75,7 +93,7 @@ async function reportIssue(ctx, ps, { uid, reference, message, type }) {
       if (owner && owner !== uid) throw new HttpError(403, 'That payment belongs to another account');
       if (d.status === 'success' && d.currency === 'NGN' && owner === uid) {
         const res = await creditDeposit(ctx, { uid, reference: d.reference, amountKobo: creditableKobo(d), source: 'report' });
-        return { result: res.credited ? 'credited' : 'already_credited', balanceKobo: res.balanceKobo };
+        return { result: res.held ? 'held' : res.credited ? 'credited' : 'already_credited', balanceKobo: res.balanceKobo };
       }
     } else {
       paystackStatus = r && r.http === 404 ? 'not_found' : 'unknown';
@@ -201,7 +219,7 @@ async function closeWithdrawal(ctx, id, outcome, note) {
     const wd = await tx.get(wdRef);
     if (!wd.exists) return { changed: false, reason: 'unknown withdrawal' };
     const w = wd.data();
-    const allowed = outcome === 'reversed' ? ['processing', 'success'] : ['processing'];
+    const allowed = outcome === 'reversed' ? ['processing', 'success'] : outcome === 'rejected' ? ['pending_review'] : ['processing'];
     if (!allowed.includes(w.status)) return { changed: false, reason: 'already ' + w.status };
     const ts = FieldValue.serverTimestamp();
     if (outcome === 'success') {
@@ -213,20 +231,52 @@ async function closeWithdrawal(ctx, id, outcome, note) {
       tx.set(db.collection('wallets').doc(w.uid), { earningsKobo: FieldValue.increment(w.amountKobo), updatedAt: ts }, { merge: true });
       tx.set(db.collection('transactions').doc('wd_' + id), { status: 'failed' }, { merge: true });
       tx.set(db.collection('transactions').doc('wdrefund_' + id), { userId: w.uid, type: 'credit', desc: 'Withdrawal returned to your earnings', amount: w.amountKobo / 100, status: 'success', reference: id, createdAt: ts });
-      tx.set(db.collection('notifications').doc(), { userId: w.uid, type: 'payout', title: '↩️ Withdrawal returned', message: 'Your withdrawal could not be completed and the money is back in your earnings.', read: false, createdAt: ts });
+      tx.set(db.collection('notifications').doc(), { userId: w.uid, type: 'payout', title: '↩️ Withdrawal returned', message: outcome === 'rejected' ? `Your withdrawal was not approved${note ? ': ' + note : ''}. The money is back in your earnings.` : 'Your withdrawal could not be completed and the money is back in your earnings.', read: false, createdAt: ts });
     }
     return { changed: true };
   });
+}
+
+async function notifyAdmins(ctx, { title, message, type }) {
+  const { db, FieldValue } = ctx;
+  const admins = await db.collection('users').where('role', '==', 'admin').get();
+  const ts = FieldValue.serverTimestamp();
+  for (const a of admins.docs.slice(0, 10)) {
+    await db.collection('notifications').add({ userId: a.id, type: type || 'admin', title, message, read: false, createdAt: ts });
+  }
+}
+
+// Asks Paystack to send the money for a withdrawal that is already marked "processing".
+async function sendTransfer(ctx, ps, { id, netKobo, feeKobo, recipientCode }) {
+  const { db, FieldValue } = ctx;
+  let res;
+  try {
+    res = await ps.initiateTransfer({ amountKobo: netKobo, recipient: recipientCode, reference: id, reason: 'Arena earnings withdrawal' });
+  } catch (e) {
+    // We can't tell whether Paystack received it, so do NOT refund. The hourly check settles it safely.
+    console.error('Transfer call failed, left as processing:', e.message);
+    return { id, status: 'processing', netKobo, feeKobo };
+  }
+  if (!res.ok && res.http >= 400 && res.http < 500) {
+    await closeWithdrawal(ctx, id, 'failed', (res.json && res.json.message) || 'Rejected by Paystack');
+    throw new HttpError(502, 'The withdrawal could not be started, so the money was returned to the earnings');
+  }
+  const data = (res.json && res.json.data) || {};
+  await db.collection('withdrawals').doc(id).set({ transferCode: data.transfer_code || null, paystackStatus: data.status || null, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  if (data.status === 'success') await closeWithdrawal(ctx, id, 'success');
+  return { id, status: data.status === 'success' ? 'success' : 'processing', netKobo, feeKobo };
 }
 
 async function requestWithdrawal(ctx, ps, { uid, amountKobo }) {
   const { db, FieldValue } = ctx;
   if (!Number.isInteger(amountKobo) || amountKobo <= 0) throw new HttpError(400, 'Enter a valid amount');
   const id = newWithdrawalId(uid);
+  const prior = await db.collection('withdrawals').where('uid', '==', uid).get();
+  const hasBeenPaid = prior.docs.some((d) => d.data().status === 'success');
 
   const info = await db.runTransaction(async (tx) => {
     const wRef = db.collection('wallets').doc(uid);
-    const [w, pricing] = await Promise.all([tx.get(wRef), tx.get(db.collection('platform').doc('pricing'))]);
+    const [w, pricing, user] = await Promise.all([tx.get(wRef), tx.get(db.collection('platform').doc('pricing')), tx.get(db.collection('users').doc(uid))]);
     if (!w.exists) throw new HttpError(400, "You don't have any earnings yet");
     const wd = w.data();
     const payout = wd.payout;
@@ -245,34 +295,50 @@ async function requestWithdrawal(ctx, ps, { uid, amountKobo }) {
     const netKobo = amountKobo - feeKobo;
     if (netKobo <= 0) throw new HttpError(400, 'Amount is too small after fees');
 
+    // Review rules. With no auto-approve limit set (the default) EVERY withdrawal waits for an admin.
+    const autoMaxKobo = Math.round(Number(cfg.withdrawalAutoApproveMaxNgn != null ? cfg.withdrawalAutoApproveMaxNgn : 0) * 100);
+    let reviewReason = '';
+    if (!(autoMaxKobo > 0)) reviewReason = 'review_all';
+    else if (!hasBeenPaid) reviewReason = 'first_withdrawal';
+    else if (amountKobo > autoMaxKobo) reviewReason = 'over_limit';
+
+    const u = user.exists ? user.data() : {};
     const ts = FieldValue.serverTimestamp();
     tx.set(wRef, { earningsKobo: FieldValue.increment(-amountKobo), updatedAt: ts }, { merge: true });
     tx.set(db.collection('withdrawals').doc(id), {
-      uid, amountKobo, feeKobo, netKobo, status: 'processing', recipientCode: payout.recipientCode,
+      uid, userName: u.displayName || u.name || '', amountKobo, feeKobo, netKobo,
+      status: reviewReason ? 'pending_review' : 'processing', reviewReason, recipientCode: payout.recipientCode,
       bank: { bankName: payout.bankName, accountName: payout.accountName, last4: String(payout.accountNumber).slice(-4) },
       createdAt: ts, updatedAt: ts,
     });
-    tx.set(db.collection('transactions').doc('wd_' + id), { userId: uid, type: 'debit', desc: 'Withdrawal to bank', amount: amountKobo / 100, status: 'pending', reference: id, createdAt: ts });
-    return { recipientCode: payout.recipientCode, netKobo, feeKobo };
+    tx.set(db.collection('transactions').doc('wd_' + id), { userId: uid, type: 'debit', desc: 'Withdrawal to bank', amount: amountKobo / 100, status: reviewReason ? 'review' : 'pending', reference: id, createdAt: ts });
+    return { recipientCode: payout.recipientCode, netKobo, feeKobo, reviewReason, name: u.displayName || u.name || 'A tipster' };
   });
 
-  // The money is now held. Ask Paystack to send it.
-  let res;
-  try {
-    res = await ps.initiateTransfer({ amountKobo: info.netKobo, recipient: info.recipientCode, reference: id, reason: 'Arena earnings withdrawal' });
-  } catch (e) {
-    // We can't tell whether Paystack received it, so do NOT refund. The hourly check settles it safely.
-    console.error('Transfer call failed, left as processing:', e.message);
-    return { id, status: 'processing', netKobo: info.netKobo, feeKobo: info.feeKobo };
+  if (info.reviewReason) {
+    try { await notifyAdmins(ctx, { type: 'withdrawal_review', title: '💸 Withdrawal needs review', message: `${info.name} asked to withdraw ₦${(amountKobo / 100).toLocaleString()}` }); } catch (e) { console.error('admin notice failed', e.message); }
+    return { id, status: 'pending_review', netKobo: info.netKobo, feeKobo: info.feeKobo };
   }
-  if (!res.ok && res.http >= 400 && res.http < 500) {
-    await closeWithdrawal(ctx, id, 'failed', (res.json && res.json.message) || 'Rejected by Paystack');
-    throw new HttpError(502, 'Your withdrawal could not be started, so the money was returned to your earnings');
-  }
-  const data = (res.json && res.json.data) || {};
-  await db.collection('withdrawals').doc(id).set({ transferCode: data.transfer_code || null, paystackStatus: data.status || null, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-  if (data.status === 'success') await closeWithdrawal(ctx, id, 'success');
-  return { id, status: data.status === 'success' ? 'success' : 'processing', netKobo: info.netKobo, feeKobo: info.feeKobo };
+  return sendTransfer(ctx, ps, { id, netKobo: info.netKobo, feeKobo: info.feeKobo, recipientCode: info.recipientCode });
+}
+
+// An admin approves a withdrawal that is waiting for review: only now is Paystack asked to send the money.
+async function approveWithdrawal(ctx, ps, { id, adminUid }) {
+  const { db, FieldValue } = ctx;
+  const info = await db.runTransaction(async (tx) => {
+    const ref = db.collection('withdrawals').doc(id);
+    const [wd, pricing] = await Promise.all([tx.get(ref), tx.get(db.collection('platform').doc('pricing'))]);
+    if (!wd.exists) throw new HttpError(404, 'Withdrawal not found');
+    const w = wd.data();
+    if (w.status !== 'pending_review') throw new HttpError(409, `This withdrawal is already ${w.status}`);
+    const selfOk = pricing.exists && pricing.data().allowSelfWithdrawalApproval === true;
+    if (w.uid === adminUid && !selfOk) throw new HttpError(403, 'You cannot approve your own withdrawal. Ask another admin.');
+    const ts = FieldValue.serverTimestamp();
+    tx.set(ref, { status: 'processing', approvedBy: adminUid, approvedAt: ts, updatedAt: ts }, { merge: true });
+    tx.set(db.collection('transactions').doc('wd_' + id), { status: 'pending' }, { merge: true });
+    return { netKobo: w.netKobo, feeKobo: w.feeKobo, recipientCode: w.recipientCode };
+  });
+  return sendTransfer(ctx, ps, { id, ...info });
 }
 
 // Settles withdrawals Paystack never told us about (missed webhook, crashed request)
@@ -336,6 +402,6 @@ async function handlePaystackEvent(ctx, evt) {
 }
 
 module.exports = {
-  depositOwner, creditableKobo, creditDeposit, reportIssue, subscribe, savePayout, requestWithdrawal, closeWithdrawal,
+  depositOwner, creditableKobo, creditDeposit, reportIssue, subscribe, savePayout, requestWithdrawal, approveWithdrawal, notifyAdmins, closeWithdrawal,
   reconcileWithdrawals, expireSubscriptions, handlePaystackEvent,
 };

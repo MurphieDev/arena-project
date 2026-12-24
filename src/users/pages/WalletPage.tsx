@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { UserRole } from '../../core/types';
-import { db } from '../../lib/firebase';
+import { db, auth } from '../../lib/firebase';
 import { collection, onSnapshot, query as firestoreQuery, orderBy, doc, getDoc, where, limit } from 'firebase/firestore';
 import { useAuth } from '../../auth/hooks/AuthContext';
 import { callFn } from '../../lib/api';
@@ -66,6 +66,7 @@ function SupportCard({ userId }: { userId: string }) {
       const r = await callFn<{ result: string; balanceKobo?: number; ticketId?: string }>('payment-report', { reference: reference.trim(), message: message.trim() });
       if (r.result === 'credited') setResult({ ok: true, text: `Found it. The payment is now in your wallet (balance ${naira(r.balanceKobo || 0)}).` });
       else if (r.result === 'already_credited') setResult({ ok: true, text: 'That payment is already in your wallet. Check your History tab.' });
+      else if (r.result === 'held') setResult({ ok: false, text: 'That payment is above our current deposit limit, so it was not added to your wallet. Our team has been told and will refund or review it.' });
       else setResult({ ok: true, text: "Thanks. We've sent this to our team and will look into it. You can follow it below." });
       if (r.result === 'reported') setMessage('');
     } catch (e: any) { setResult({ ok: false, text: e.message }); }
@@ -131,6 +132,7 @@ export function WalletPage({ userRole }: WalletPageProps) {
   const [txs, setTxs] = useState<any[]>([]);
   const [feePct, setFeePct] = useState(1.5);
   const [minWithdraw, setMinWithdraw] = useState(1000);
+  const [maxDeposit, setMaxDeposit] = useState(50000);
   const [tab, setTab] = useState('overview');
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState<string | null>(null);
@@ -147,13 +149,15 @@ export function WalletPage({ userRole }: WalletPageProps) {
     }, (err: any) => {
       // A brand-new user simply has no wallet yet; anything else is a real problem and must not look like "₦0"
       console.error('Could not read wallet:', err);
-      setNotice({ ok: false, text: `We could not load your balance (${err?.code || 'error'}). Your money is safe. Use "Payment not showing? Get help" below and tell us.` });
+      const tail = (v: string) => (v ? '…' + v.slice(-6) : 'none');
+      setNotice({ ok: false, text: `We could not load your balance (${err?.code || 'error'}). Your money is safe. Use "Payment not showing? Get help" below and tell us. [wallet ID ${tail(userId)} · login ID ${tail(auth.currentUser?.uid || '')}]` });
     });
     getDoc(doc(db, 'platform', 'pricing')).then((s) => {
       if (s.exists()) {
         const d: any = s.data();
         if (d.payoutProcessingFeePercent != null) setFeePct(Number(d.payoutProcessingFeePercent));
         if (d.minWithdrawalNgn != null) setMinWithdraw(Number(d.minWithdrawalNgn));
+        if (d.maxDepositNgn != null && Number(d.maxDepositNgn) > 0) setMaxDeposit(Number(d.maxDepositNgn));
       }
     }).catch(() => {});
     return () => unsub();
@@ -176,7 +180,12 @@ export function WalletPage({ userRole }: WalletPageProps) {
 
   const confirmDeposit = async (reference: string) => {
     try {
-      const r = await callFn<{ credited: boolean; balanceKobo: number }>('wallet-verify-deposit', { reference });
+      const r = await callFn<{ credited: boolean; held?: boolean; balanceKobo: number }>('wallet-verify-deposit', { reference });
+      if (r.held) {
+        setNotice({ ok: false, text: `This payment is above the current deposit limit (₦${maxDeposit.toLocaleString()}), so it was not added to your wallet. Our team has been told and will refund or review it.` });
+        setAmount(''); setMethod(null);
+        return;
+      }
       setNotice({ ok: true, text: r.credited ? `Deposit confirmed. Your balance is now ${naira(r.balanceKobo)}.` : 'That deposit was already added to your balance.' });
       setAmount(''); setMethod(null); setTab('overview');
     } catch (e: any) {
@@ -190,7 +199,7 @@ export function WalletPage({ userRole }: WalletPageProps) {
     if (!PAYSTACK_KEY) return setNotice({ ok: false, text: 'Payments are not set up yet. Please try again later.' });
     if (!userId || !userEmail) return setNotice({ ok: false, text: 'Please sign in again.' });
     if (!Number.isInteger(n) || n < 100) return setNotice({ ok: false, text: 'Enter a whole-naira amount of at least ₦100.' });
-    if (n > 1000000) return setNotice({ ok: false, text: 'The maximum single deposit is ₦1,000,000.' });
+    if (n > maxDeposit) return setNotice({ ok: false, text: `The maximum deposit for now is ₦${maxDeposit.toLocaleString()}.` });
     if (!method) return setNotice({ ok: false, text: 'Choose how you want to pay.' });
     setNotice(null); setBusy(true);
     try {
@@ -223,7 +232,7 @@ export function WalletPage({ userRole }: WalletPageProps) {
     setNotice(null); setBusy(true);
     try {
       const r = await callFn<{ status: string; netKobo: number }>('wallet-withdraw', { amountNaira: wd });
-      setNotice({ ok: true, text: r.status === 'success' ? `${naira(r.netKobo)} has been sent to your bank.` : `Withdrawal started. ${naira(r.netKobo)} is on its way and usually arrives within minutes.` });
+      setNotice({ ok: true, text: r.status === 'pending_review' ? 'Your withdrawal is waiting for approval. We usually review within 24 hours. Your money is held safely and goes back to your earnings if it is not approved.' : r.status === 'success' ? `${naira(r.netKobo)} has been sent to your bank.` : `Withdrawal started. ${naira(r.netKobo)} is on its way and usually arrives within minutes.` });
       setAmount(''); setTab('history');
     } catch (e: any) { setNotice({ ok: false, text: e.message }); }
     finally { setBusy(false); }
@@ -281,7 +290,7 @@ export function WalletPage({ userRole }: WalletPageProps) {
           {tab === 'deposit' && (
             <div className="p-4 space-y-4">
               <div>
-                <p className="text-sm font-bold text-white mb-2">Amount</p>
+                <p className="text-sm font-bold text-white mb-2">Amount <span className="text-[10px] font-normal text-[#71767b]">(maximum ₦{maxDeposit.toLocaleString()})</span></p>
                 <div className="flex items-center gap-2 bg-[#111] border border-[#1f1f1f] focus-within:border-[#ef4444]/50 rounded-xl px-4 py-3 mb-3">
                   <span className="text-[#71767b] font-bold">₦</span>
                   <input type="number" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" className={input} />
@@ -367,6 +376,7 @@ export function WalletPage({ userRole }: WalletPageProps) {
                     <div className="flex items-center gap-2">
                       <p className="text-xs text-[#71767b]">{t.time}</p>
                       {t.status === 'pending' && <span className="text-[10px] text-yellow-400 font-bold flex items-center gap-0.5"><Clock className="w-2.5 h-2.5" />Processing</span>}
+                      {t.status === 'review' && <span className="text-[10px] text-yellow-400 font-bold">Awaiting approval</span>}
                       {t.status === 'failed' && <span className="text-[10px] text-red-400 font-bold">Failed — returned</span>}
                     </div>
                   </div>

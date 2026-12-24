@@ -18,6 +18,7 @@ import { AdminRoutes } from '../admin/AdminRoutes';
 // Lazy load page components
 const HomePage = React.lazy(() => import('../users/pages/HomePage').then(m => ({ default: m.HomePage })));
 const LivePage = React.lazy(() => import('../users/pages/LivePage').then(m => ({ default: m.LivePage })));
+const ExplorePage = React.lazy(() => import('../users/pages/ExplorePage').then(m => ({ default: m.ExplorePage })));
 const FeedPage = React.lazy(() => import('../pages/FeedPage').then(m => ({ default: m.FeedPage })));
 const VideoPage = React.lazy(() =>
   import('../users/pages/VideoPage').then(m => ({ default: m.VideoPage }))
@@ -213,6 +214,7 @@ const MainLayout: React.FC = () => {
                     {/* Public Routes (accessible by all authenticated users) */}
                     <Route path="/" element={<HomePage />} />
                     <Route path="/live" element={<LivePage />} />
+                    <Route path="/explore" element={<ExplorePage />} />
                     <Route path="/feed" element={<FeedProvider><FeedPage /></FeedProvider>} />
                     <Route path="/videos" element={<VideoPage />} />
                     <Route path="/predictions" element={<PredictionsPage />} />

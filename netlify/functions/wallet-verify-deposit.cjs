@@ -20,5 +20,5 @@ exports.handler = handle(async (event) => {
   if (money.depositOwner(d) !== uid) throw new HttpError(403, 'This payment belongs to another account');
 
   const res = await money.creditDeposit(ctx, { uid, reference: d.reference, amountKobo: money.creditableKobo(d), source: 'verify' });
-  return { credited: res.credited, balanceKobo: res.balanceKobo };
+  return { credited: res.credited, held: !!res.held, balanceKobo: res.balanceKobo };
 });
