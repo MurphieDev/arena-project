@@ -1,7 +1,7 @@
 // src/hooks/useVideoFeed.ts
 // All the LOGIC for the video page (loading, filtering broken links, likes, bookmarks, "open at this video").
 // The page itself only has to draw what this returns, so a new design never breaks the behaviour.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { auth, db } from '../lib/firebase';
 import { collection, getDocs, query as firestoreQuery, where, limit, doc, getDoc, writeBatch, increment, serverTimestamp } from 'firebase/firestore';
 
@@ -44,6 +44,9 @@ export function useVideoFeed(startId?: string | null) {
   const [liked, setLiked] = useState<Record<string, boolean>>({});
   const [bookmarked, setBookmarked] = useState<Record<string, boolean>>({});
   const uid = () => auth.currentUser?.uid || '';
+  const likedRef = useRef<Record<string, boolean>>({});         // always-current copies, so the actions below never change identity
+  const bookmarkedRef = useRef<Record<string, boolean>>({});
+  likedRef.current = liked; bookmarkedRef.current = bookmarked;
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -68,14 +71,15 @@ export function useVideoFeed(startId?: string | null) {
 
   // Call this when a video becomes the one on screen: finds out whether this user already liked it.
   const loadLikeState = useCallback(async (postId: string) => {
-    const u = uid(); if (!u || postId in liked) return;
+    const u = uid(); if (!u || postId in likedRef.current) return;
     try { const s = await getDoc(doc(db, 'posts', postId, 'likes', u)); setLiked((m) => ({ ...m, [postId]: s.exists() })); }
     catch { setLiked((m) => ({ ...m, [postId]: false })); }
-  }, [liked]);
+  }, []);
 
   const toggleLike = useCallback(async (postId: string) => {
     const u = uid(); if (!u) return;
-    const now = !liked[postId];
+    const now = !likedRef.current[postId];
+    likedRef.current = { ...likedRef.current, [postId]: now };   // so a fast double-tap cannot count twice
     const bump = (d: number) => setVideos((v) => v.map((x) => (x.id === postId ? { ...x, likes: Math.max(0, x.likes + d) } : x)));
     setLiked((m) => ({ ...m, [postId]: now })); bump(now ? 1 : -1);
     try {
@@ -84,20 +88,21 @@ export function useVideoFeed(startId?: string | null) {
       if (now) batch.set(likeRef, { userId: u, createdAt: serverTimestamp() }); else batch.delete(likeRef);
       batch.update(doc(db, 'posts', postId), { likes: increment(now ? 1 : -1) });
       await batch.commit();
-    } catch { setLiked((m) => ({ ...m, [postId]: !now })); bump(now ? -1 : 1); }
-  }, [liked]);
+    } catch { likedRef.current = { ...likedRef.current, [postId]: !now }; setLiked((m) => ({ ...m, [postId]: !now })); bump(now ? -1 : 1); }
+  }, []);
 
   const toggleBookmark = useCallback(async (postId: string) => {
     const u = uid(); if (!u) return;
-    const now = !bookmarked[postId];
+    const now = !bookmarkedRef.current[postId];
+    bookmarkedRef.current = { ...bookmarkedRef.current, [postId]: now };
     setBookmarked((m) => ({ ...m, [postId]: now }));
     try {
       const batch = writeBatch(db);
       const ref = doc(db, 'users', u, 'bookmarks', postId);
       if (now) batch.set(ref, { postId, createdAt: serverTimestamp() }); else batch.delete(ref);
       await batch.commit();
-    } catch { setBookmarked((m) => ({ ...m, [postId]: !now })); }
-  }, [bookmarked]);
+    } catch { bookmarkedRef.current = { ...bookmarkedRef.current, [postId]: !now }; setBookmarked((m) => ({ ...m, [postId]: !now })); }
+  }, []);
 
   return { videos, loading, error, startIndex: startIndexFor(videos, startId), liked, bookmarked, loadLikeState, toggleLike, toggleBookmark, reload: load };
 }
