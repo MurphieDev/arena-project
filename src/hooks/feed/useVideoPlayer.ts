@@ -1,102 +1,88 @@
-import { useEffect, useRef, useState } from 'react';
+// src/hooks/feed/useVideoPlayer.ts
+// Controls one <video> for the reel: plays when on screen, pauses when not, reports progress.
+// ONLY add this file if your project does not already have it (see the note in the chat).
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 interface UseVideoPlayerOptions {
+  isVisible: boolean;
   autoplay?: boolean;
   loop?: boolean;
-  isVisible?: boolean;
+  muted?: boolean;
+  onAutoplayMutedFallback?: () => void;
 }
 
-export function useVideoPlayer(
-  {
-    autoplay = true,
-    loop = false,
-    isVisible = true,
-  }: UseVideoPlayerOptions = {}
-) {
+export function useVideoPlayer({ isVisible, autoplay = true, loop = true, muted = true, onAutoplayMutedFallback }: UseVideoPlayerOptions) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
-  const [progress, setProgress] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const fallbackRef = useRef(onAutoplayMutedFallback);
+  fallbackRef.current = onAutoplayMutedFallback;
 
+  // keep the element in step with the settings
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
+    const v = videoRef.current;
+    if (v) { v.loop = loop; v.muted = muted; }
+  }, [loop, muted]);
 
+  // play when it is the video on screen, pause when it is not
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
     if (isVisible && autoplay) {
-      video.play().catch(() => {
-        // Autoplay might fail due to browser policies
-      });
-      setIsPlaying(true);
+      const attempt = v.play();
+      if (attempt && typeof attempt.catch === 'function') {
+        attempt.catch(() => {
+          if (!v.muted) {   // the browser refused sound: play muted instead and tell the page
+            v.muted = true;
+            fallbackRef.current?.();
+            v.play().catch(() => setIsPlaying(false));
+          } else { setIsPlaying(false); }
+        });
+      }
     } else {
-      video.pause();
-      setIsPlaying(false);
+      v.pause();
+      if (!isVisible) { try { v.currentTime = 0; } catch { /* not ready yet */ } }
     }
   }, [isVisible, autoplay]);
 
+  // listen to the video so the progress bar and play button stay correct
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    const handleLoadedMetadata = () => {
-      setDuration(video.duration);
-    };
-
-    const handleTimeUpdate = () => {
-      setCurrentTime(video.currentTime);
-      setProgress((video.currentTime / video.duration) * 100);
-    };
-
-    const handlePlay = () => setIsPlaying(true);
-    const handlePause = () => setIsPlaying(false);
-    const handleEnded = () => {
-      if (loop) {
-        video.currentTime = 0;
-        video.play();
-      } else {
-        setIsPlaying(false);
-      }
-    };
-
-    video.addEventListener('loadedmetadata', handleLoadedMetadata);
-    video.addEventListener('timeupdate', handleTimeUpdate);
-    video.addEventListener('play', handlePlay);
-    video.addEventListener('pause', handlePause);
-    video.addEventListener('ended', handleEnded);
-
+    const v = videoRef.current;
+    if (!v) return;
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onTime = () => setCurrentTime(v.currentTime);
+    const onMeta = () => setDuration(Number.isFinite(v.duration) ? v.duration : 0);
+    v.addEventListener('play', onPlay);
+    v.addEventListener('pause', onPause);
+    v.addEventListener('timeupdate', onTime);
+    v.addEventListener('loadedmetadata', onMeta);
+    v.addEventListener('durationchange', onMeta);
+    onMeta(); setIsPlaying(!v.paused);
     return () => {
-      video.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      video.removeEventListener('timeupdate', handleTimeUpdate);
-      video.removeEventListener('play', handlePlay);
-      video.removeEventListener('pause', handlePause);
-      video.removeEventListener('ended', handleEnded);
+      v.removeEventListener('play', onPlay);
+      v.removeEventListener('pause', onPause);
+      v.removeEventListener('timeupdate', onTime);
+      v.removeEventListener('loadedmetadata', onMeta);
+      v.removeEventListener('durationchange', onMeta);
     };
-  }, [loop]);
+  }, []);
 
-  const play = () => videoRef.current?.play();
-  const pause = () => videoRef.current?.pause();
-  const togglePlay = () => {
-    if (isPlaying) {
-      pause();
-    } else {
-      play();
-    }
-  };
-  const seek = (time: number) => {
-    if (videoRef.current) {
-      videoRef.current.currentTime = time;
-    }
-  };
+  const togglePlay = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) { void v.play().catch(() => setIsPlaying(false)); } else { v.pause(); }
+  }, []);
 
-  return {
-    videoRef,
-    isPlaying,
-    duration,
-    currentTime,
-    progress,
-    play,
-    pause,
-    togglePlay,
-    seek,
-  };
+  const seek = useCallback((seconds: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    const d = Number.isFinite(v.duration) ? v.duration : 0;
+    v.currentTime = Math.max(0, d > 0 ? Math.min(seconds, d) : seconds);
+    setCurrentTime(v.currentTime);
+  }, []);
+
+  const progress = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;   // a percentage, 0 to 100
+  return { videoRef, isPlaying, progress, duration, currentTime, togglePlay, seek };
 }
