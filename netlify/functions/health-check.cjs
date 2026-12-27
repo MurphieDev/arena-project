@@ -70,6 +70,21 @@ function footballStatus() {
   });
 }
 
+// Cloudinary checks the cloud name and the preset BEFORE it looks at the file, so a deliberately empty upload
+// shows exactly which of the two is wrong without storing anything.
+async function cloudinaryCheck(add) {
+  const cloud = process.env.VITE_CLOUDINARY_CLOUD || 'dqkjsrjeh';
+  const preset = process.env.VITE_CLOUDINARY_VIDEO_PRESET || 'arena_videos';
+  const form = `file=${encodeURIComponent('data:video/mp4;base64,AAAA')}&upload_preset=${encodeURIComponent(preset)}`;
+  const label = `Cloudinary video uploads (cloud "${cloud}", preset "${preset}")`;
+  try {
+    const r = await httpJson({ hostname: 'api.cloudinary.com', path: `/v1_1/${encodeURIComponent(cloud)}/video/upload`, method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: form });
+    const msg = (r.json && r.json.error && r.json.error.message) || '';
+    const configProblem = /cloud_name|api key|preset|unsigned|whitelist|not found|disabled|invalid cloud/i.test(msg);
+    add(label, !configProblem, configProblem ? msg.slice(0, 150) : 'cloud name and preset are accepted');
+  } catch (e) { add(label, false, e.message); }
+}
+
 exports.handler = async (event) => {
   const secret = ((event && event.queryStringParameters) || {}).secret;
   if (!process.env.ADMIN_SECRET || secret !== process.env.ADMIN_SECRET) return { statusCode: 401, body: 'Unauthorized' };
@@ -111,6 +126,8 @@ exports.handler = async (event) => {
     const r = await ps.listBanks();
     add('Paystack reachable with your key', r.ok, r.ok ? `${(r.json.data || []).length} banks loaded` : `HTTP ${r.http}: ${(r.json && r.json.message) || 'failed'}`);
   } catch (e) { add('Paystack reachable with your key', false, e.message); }
+
+  await cloudinaryCheck(add);
 
   try {
     const j = await footballStatus();

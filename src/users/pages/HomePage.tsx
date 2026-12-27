@@ -131,8 +131,8 @@ function PostModal({ onClose, onPost, onOpenPoll }: {
     try {
       const formData = new FormData();
       formData.append('file', file);
-      formData.append('upload_preset', 'arena_videos');
-      const res = await fetch('https://api.cloudinary.com/v1_1/dqkjsrjeh/video/upload', {
+      formData.append('upload_preset', CLOUDINARY_PRESET);
+      const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/video/upload`, {
         method: 'POST',
         body: formData,
       });
@@ -527,6 +527,12 @@ function timeAgo(timestamp: any): string {
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
+// ── Video upload settings ─────────────────────────────────────
+// Set VITE_CLOUDINARY_CLOUD and VITE_CLOUDINARY_VIDEO_PRESET in Netlify (exact names from your Cloudinary dashboard).
+// The health-check page tests them and says which one Cloudinary rejects.
+const CLOUDINARY_CLOUD: string = (import.meta as any).env?.VITE_CLOUDINARY_CLOUD || 'dqkjsrjeh';
+const CLOUDINARY_PRESET: string = (import.meta as any).env?.VITE_CLOUDINARY_VIDEO_PRESET || 'arena_videos';
+
 // ── Home Page ─────────────────────────────────────────────────
 // Files picked in the composer, keyed by their temporary blob: URL (so we upload the real file)
 const pendingMedia = new Map<string, File>();
@@ -538,13 +544,14 @@ async function uploadToCloudinary(localUrl: string, kind: 'video' | 'image'): Pr
   const mb = blob.size / (1024 * 1024);
   const body = new FormData();
   body.append('file', blob);
-  body.append('upload_preset', 'arena_videos');
-  const res = await fetch(`https://api.cloudinary.com/v1_1/dqkjsrjeh/${kind}/upload`, { method: 'POST', body });
+  body.append('upload_preset', CLOUDINARY_PRESET);
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD}/${kind}/upload`, { method: 'POST', body });
   let data: any = {};
   try { data = await res.json(); } catch { /* response was not JSON */ }
   if (!res.ok || !data.secure_url) {
     const reason = (data.error && data.error.message) || `HTTP ${res.status}`;
-    throw new Error(`${reason} (file is ${mb.toFixed(1)} MB)`);
+    const hint = /api key|cloud_name|preset|whitelist/i.test(reason) ? ' — the upload settings (cloud name or preset) are wrong. Tell the site owner.' : '';
+    throw new Error(`${reason}${hint} (file is ${mb.toFixed(1)} MB)`);
   }
   pendingMedia.delete(localUrl);
   return data.secure_url as string;
