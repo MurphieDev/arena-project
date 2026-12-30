@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, ChevronUp, ChevronDown, RefreshCw, X, Send, Volume2, VolumeX } from 'lucide-react';
 import { useVideoCards } from '../../hooks/useVideoCards';
 import { usePostComments } from '../../hooks/usePostComments';
+import { useSingleActiveVideo } from '../../hooks/useSingleActiveVideo';
 import { TikTokVideoReel } from '../../components/video/TikTokVideoReel';
 import type { VideoCard as VideoCardType } from '../../types/feed';
 import { cn } from '../../lib/utils';
@@ -21,6 +22,9 @@ function VideoFeedStage() {
   const [isMuted, setIsMuted] = useState(true);
   const [commentCard, setCommentCard] = useState<VideoCardType | null>(null);
   const [draftComment, setDraftComment] = useState('');
+
+  // Only the video on screen may play (the others are paused, even if something tries to start them)
+  useSingleActiveVideo(scrollContainerRef, activeIndex, [videoCards.length]);
 
   // Track which snap slide is currently visible inside the scroll container
   useEffect(() => {
@@ -138,7 +142,7 @@ function VideoFeedStage() {
   };
 
   return (
-    <div className="relative h-full w-full flex-1 min-h-0 bg-black overflow-hidden">
+    <div className="fixed inset-0 z-[60] bg-black overflow-hidden">
       {/* Floating Top Bar */}
       <div className="pointer-events-none absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-4 py-3 bg-gradient-to-b from-black/80 via-black/40 to-transparent">
         <div className="pointer-events-auto flex items-center gap-2.5">

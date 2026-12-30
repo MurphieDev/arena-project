@@ -42,9 +42,9 @@ export function WithdrawalReview() {
       {msg && <p className={`text-xs rounded-lg px-3 py-2 mb-3 border ${msg.ok ? 'text-green-300 bg-green-500/10 border-green-500/30' : 'text-red-300 bg-[#ef4444]/10 border-[#ef4444]/30'}`}>{msg.text}</p>}
       {items.length === 0 ? <p className="text-sm text-[#71767b]">Nothing waiting for approval.</p> : items.map((w) => (
         <div key={w.id} className="border border-[#1f1f1f] rounded-xl p-3 mb-3 bg-[#111]">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-sm font-bold text-white truncate">{w.userName || w.uid}</p>
-            <span className="text-[10px] font-bold uppercase text-yellow-400 shrink-0">{REASONS[w.reviewReason] || 'Review'}</span>
+          <div>
+            <p className="text-sm font-bold text-white break-words">{w.userName || w.uid}</p>
+            <span className="inline-block mt-1 text-[10px] font-bold uppercase text-yellow-400">{REASONS[w.reviewReason] || 'Review'}</span>
           </div>
           <p className="text-sm text-white mt-2">Requested {money(w.amountKobo)} · fee {money(w.feeKobo)} · <span className="font-bold">send {money(w.netKobo)}</span></p>
           <p className="text-xs text-[#a0a4a8] mt-1">Pay to: {w.bank?.accountName} · {w.bank?.bankName} · ••••{w.bank?.last4}</p>

@@ -5,14 +5,22 @@ export async function callFn<T = any>(name: string, body?: unknown, method: 'POS
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in first');
   const token = await user.getIdToken();
-  const res = await fetch(`/.netlify/functions/${name}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`/.netlify/functions/${name}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+    });
+  } catch { throw new Error('No internet connection. Please try again.'); }
   let data: any = {};
   try { data = await res.json(); } catch { /* empty body */ }
-  if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status})`);
+  if (!res.ok) {
+    if (data.error) throw new Error(data.error);
+    if (res.status === 404) throw new Error(`The server feature "${name}" is not installed yet. Please tell the site owner.`);
+    if (res.status === 401) throw new Error('Please sign in again.');
+    throw new Error(`Something went wrong (${res.status})`);
+  }
   return data as T;
 }
 
